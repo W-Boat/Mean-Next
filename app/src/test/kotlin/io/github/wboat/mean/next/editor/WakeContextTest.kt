@@ -7,6 +7,30 @@ import org.junit.Test
 class WakeContextTest {
     private fun wake(value: String) = WakeContext().canWake(value, value.length, value.length)
 
+    @Test fun hashRequiresARealTargetAndRejectsAmbiguousTokens() {
+        fun ask(value: String) = WakeContext().canAsk(value, value.length, value.length)
+        for (value in listOf("你认为怎么样", "Spring", "春风。", "她问：“好？”", "上一行\n", "正文。\n")) {
+            assertTrue(value, ask(value))
+        }
+        for (value in listOf("", "\n", "　\n", "\n\n", "上一行\n\n", "半句 ", "# 标题", "＃标签", "#tag",
+            "#tag\n", "C", "学 F", "2025", "123。", "订单5", "a@b.com", "https://example.com/path?", "example.org",
+            "`code", "```\n示例\n", "\t正文。", "    code", "// comment", "val title = text", "<p>正文",
+            "> 引用", "> 引用\n", "“对话。", "[文字](url", "反斜线\\")) {
+            assertFalse(value, ask(value))
+        }
+        assertTrue(WakeContext().canAsk("前。\n下一段", 2, 2))
+        assertTrue(WakeContext().canAsk("前\n\n后", 2, 2))
+        assertFalse(WakeContext().canAsk("前\n后", 1, 1))
+        assertFalse(WakeContext().canAsk("前。后", 2, 2))
+        assertTrue(WakeContext().canAsk("春天来了", 3, 1))
+        assertFalse(WakeContext().canAsk("春  来了", 3, 1))
+        assertFalse(WakeContext().canAsk("1234", 3, 0))
+        assertFalse(WakeContext().canAsk("a@example.org", 1, 0))
+        assertFalse(WakeContext().canAsk("正文\n> 引用\n后文", 0, 9))
+        assertFalse(WakeContext().canAsk("`code`", 1, 5))
+        assertFalse(WakeContext().canAsk("“对话”", 1, 3))
+    }
+
     @Test fun sentenceSpaceStartAndDirectedSelections() {
         for (value in listOf("", "一行\n", "只是 ", "　", "走吗？", "来了！", "窗外……", "她说：“走吧。”", "don't wait.")) {
             assertTrue(value, wake(value))

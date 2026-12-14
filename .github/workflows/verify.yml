@@ -35,7 +35,7 @@ jobs:
         if: failure()
         run: |
           find app/build -name 'SettingsKt.class' -path '*/mean/next/settings/*' -exec javap -private '{}' \;
-      - name: 校验 0.3 的二十个宿主场景
+      - name: 校验 0.3.1 的三十个宿主场景
         shell: bash
         run: |
           set -euo pipefail
@@ -45,12 +45,20 @@ jobs:
             06-local-cue 07-partner 08-dialogue 09-at-instruction 10-candidates
             11-solitude 12-quiet-ack 13-quiet 14-history 15-history-preview
             16-white-paper 17-warm-paper 18-night-paper 19-narrow 20-landscape
+            21-markdown 22-reopened-ink 23-conversation 24-hash 25-inline-connection
+            26-multi-select 27-tools 28-formatting 29-hash-answer 30-between-paragraphs
           )
           for name in "${scenes[@]}"; do
             test -s "$name.png" || { echo "::error::缺少场景 $name"; exit 1; }
             file "$name.png" | grep -F 'PNG image data'
           done
-          for pair in '09-at-instruction 10-candidates' '12-quiet-ack 13-quiet' '14-history 15-history-preview' '16-white-paper 17-warm-paper' '17-warm-paper 18-night-paper'; do
+          transitions=(
+            '09-at-instruction 10-candidates' '12-quiet-ack 13-quiet' '14-history 15-history-preview'
+            '16-white-paper 17-warm-paper' '17-warm-paper 18-night-paper'
+            '02-connect 25-inline-connection' '25-inline-connection 03-proposal' '04-library 26-multi-select'
+            '21-markdown 27-tools' '27-tools 28-formatting' '24-hash 29-hash-answer' '29-hash-answer 22-reopened-ink'
+          )
+          for pair in "${transitions[@]}"; do
             read -r before after <<< "$pair"
             if cmp -s "$before.png" "$after.png"; then
               echo "::error::场景画面未变化 $before 和 $after"
@@ -69,6 +77,7 @@ jobs:
           set -euo pipefail
           cd app/build/outputs/apk/debug
           test "$(apkanalyzer manifest application-id app-debug.apk)" = io.github.wboat.mean.next
+          test "$(apkanalyzer manifest version-name app-debug.apk)" = 0.3.1
           echo "$GITHUB_SHA" > COMMIT
           sha256sum app-debug.apk > SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a

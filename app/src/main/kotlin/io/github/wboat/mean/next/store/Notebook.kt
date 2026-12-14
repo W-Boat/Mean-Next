@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import io.github.wboat.mean.next.text.InkRange
 import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
@@ -24,6 +25,7 @@ import javax.crypto.spec.GCMParameterSpec
 internal data class Draft(
     val id: String, val text: String, val start: Int, val end: Int, val updated: Long,
     val first: Int = 0, val offset: Int = 0,
+    val ink: List<InkRange> = emptyList(),
 )
 
 internal data class Head(val id: String, val title: String, val preview: String, val updated: Long)
@@ -50,6 +52,10 @@ internal data class Preferences(
     val description: String = "",
     val person: String = "伙伴",
     val useMemory: Boolean = false,
+    val markdown: Boolean = true,
+    val literalHash: Boolean = false,
+    val toolbar: String = "",
+    val chatDelay: Int = 3,
 ) {
     override fun toString() = "Preferences(redacted)"
 
@@ -59,6 +65,8 @@ internal data class Preferences(
         require(mode in 0..2)
         require(pause == 3 || pause == 8 || pause == 15)
         require(person.isNotBlank() && person.length <= 32 && description.length <= 500)
+        require(toolbar.length <= 64_000)
+        require(chatDelay == 3 || chatDelay == 8 || chatDelay == 15)
     }
 }
 
@@ -73,7 +81,7 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
     // encrypted header, so even two revisions of the same draft cannot be spliced.
     fun save(draft: Draft) {
         val id = checkedId(draft.id)
-        require(draft.validPosition())
+        require(draft.validPosition() && draft.validInk())
         val file = File(root, "$id.draft")
         if (file.present()) {
             val old = load(id)
@@ -86,7 +94,7 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
     private data class Record(val prefix: ByteArray, val body: ByteArray)
 
     private fun encodeDraft(name: String, draft: Draft, metadata: JSONObject = JSONObject()): Record {
-        val text = draft.text.encodeToByteArray(throwOnInvalidSequence = true)
+        val payload = draft.encodeBody()
         val lines = draft.text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.iterator()
         val first = if (lines.hasNext()) lines.next().trimStart('#').trimStart() else ""
         val title = first.prefix(40)
@@ -98,9 +106,9 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
         metadata.put("title", title.ifEmpty { "未命名" }).put("preview", preview.prefix(100))
             .put("updated", draft.updated).put("start", draft.start).put("end", draft.end)
             .put("first", draft.first).put("offset", draft.offset)
-            .put("length", draft.text.length).put("bytes", text.size)
+            .put("length", draft.text.length).put("bytes", payload.size)
         val header = seal("$name.head", metadata.toString().encodeToByteArray(throwOnInvalidSequence = true))
-        val body = seal("$name.text", text, header)
+        val body = seal("$name.text", payload, header)
         return Record(ByteBuffer.allocate(4 + header.size).putInt(header.size).put(header).array(), body)
     }
 
@@ -108,12 +116,14 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
 
     private fun decodeDraft(id: String, snapshot: Snapshot? = null): Draft = readDraft(id, snapshot) { metadata, header, input ->
         val name = snapshot?.name ?: id
-        val text = open("$name.text", input.readBytes(), header).decodeToString(throwOnInvalidSequence = true)
+        val (text, ink) = decodeBody(open("$name.text", input.readBytes(), header))
+        if (metadata.number("length", text.length) != text.length) throw IOException("Invalid draft text length")
         val draft = Draft(
             id, text, metadata.getInt("start"), metadata.getInt("end"), metadata.getLong("updated"),
-            metadata.optInt("first"), metadata.optInt("offset"),
+            metadata.optInt("first"), metadata.optInt("offset"), ink,
         )
         if (!draft.validPosition()) throw IOException("Invalid draft position")
+        if (!draft.validInk()) throw IOException("Invalid draft ink")
         if (snapshot != null) return@readDraft draft
         val data = readableOrNull { position(id, draft.updated, header) } ?: return@readDraft draft
         draft.copy(start = data.int, end = data.int, first = data.int, offset = data.int)
@@ -223,9 +233,9 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
 
     fun protect(draft: Draft, reason: String) {
         val id = checkedId(draft.id)
-        require(draft.validPosition())
+        require(draft.validPosition() && draft.validInk())
         if (draft.text.isEmpty()) return
-        if (draft.text.length > HISTORY_BYTES) throw IOException("Snapshot exceeds history capacity")
+        if (draft.text.length + draft.inkBytes() > HISTORY_BYTES) throw IOException("Snapshot exceeds history capacity")
         val files = snapshots()
         val last = versions(id, files).firstOrNull()
         val time = maxOf(System.currentTimeMillis(), (last?.time ?: 0L) + 1)
@@ -236,7 +246,9 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
             if (previous == draft) return
             // The editor may already have protected a more recent, unsaved revision before save() runs.
             val consecutive = last.reason == label && time - last.time <= 60_000 && previous.updated <= draft.updated
-            if (previous.text == draft.text || (consecutive && similar(previous.text, draft.text))) merge = last.key
+            if (previous.ink == draft.ink) {
+                if (previous.text == draft.text || (consecutive && similar(previous.text, draft.text))) merge = last.key
+            }
         }
         val target = Snapshot(history, id, UUID.randomUUID().toString())
         val metadata = JSONObject().put("reason", label).put("time", time)
@@ -261,6 +273,8 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
             automatic = data.flag("automatic"), learning = data.flag("learning"),
             description = data.string("description", ""), person = data.string("person", "伙伴"),
             useMemory = data.flag("useMemory"),
+            markdown = data.flag("markdown", true), literalHash = data.flag("literalHash"),
+            toolbar = data.string("toolbar", ""), chatDelay = data.number("chatDelay", 3),
         ).validated()
     }
 
@@ -276,6 +290,8 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
             .put("literalAt", value.literalAt).put("mode", value.mode).put("pause", value.pause)
             .put("automatic", value.automatic).put("learning", value.learning)
             .put("description", value.description).put("person", value.person).put("useMemory", value.useMemory)
+            .put("markdown", value.markdown).put("literalHash", value.literalHash)
+            .put("toolbar", value.toolbar).put("chatDelay", value.chatDelay)
         writeSetting("preferences", data.toString())
     }
 
@@ -339,6 +355,46 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
 private const val IV_BYTES = 12
 private const val OVERHEAD = IV_BYTES + 16
 private const val POSITION_BYTES = 8 + IV_BYTES + 4 * 4
+
+// Legacy bodies are strict UTF-8, where 0xff can never occur. Marked bodies contain
+// 0xff, a big-endian count, UTF-16 [start, end) Int pairs, then the original UTF-8.
+// All fields share the same GCM tag. The header still only needs the total byte count.
+private const val INK_MARKER: Byte = -1
+private const val INK_PREFIX = 1 + Int.SIZE_BYTES
+private const val RANGE_BYTES = 2 * Int.SIZE_BYTES
+
+private fun Draft.inkBytes(): Long = if (ink.isEmpty()) 0L else INK_PREFIX + ink.size.toLong() * RANGE_BYTES
+
+private fun Draft.encodeBody(): ByteArray {
+    val utf8 = text.encodeToByteArray(throwOnInvalidSequence = true)
+    if (ink.isEmpty()) return utf8
+    val size = inkBytes() + utf8.size
+    if (size > Int.MAX_VALUE - OVERHEAD) throw IOException("Draft too large")
+    val body = ByteBuffer.allocate(size.toInt()).put(INK_MARKER).putInt(ink.size)
+    for (range in ink) body.putInt(range.start).putInt(range.end)
+    return body.put(utf8).array()
+}
+
+private fun decodeBody(bytes: ByteArray): Pair<String, List<InkRange>> {
+    if (bytes.firstOrNull() != INK_MARKER) return bytes.decodeToString(throwOnInvalidSequence = true) to emptyList()
+    if (bytes.size < INK_PREFIX) throw IOException("Incomplete draft ink")
+    val body = ByteBuffer.wrap(bytes, 1, bytes.size - 1)
+    val count = body.int
+    if (count !in 1..(body.remaining() / RANGE_BYTES)) throw IOException("Invalid draft ink count")
+    val text = bytes.decodeToString(startIndex = INK_PREFIX + count * RANGE_BYTES, throwOnInvalidSequence = true)
+    if (count > text.length) throw IOException("Too many draft ink ranges")
+    return text to List(count) { InkRange(body.int, body.int) }
+}
+
+private fun Draft.validInk(): Boolean {
+    var previousEnd = 0
+    for ((start, end) in ink) {
+        if (start < previousEnd || end <= start || end > text.length) return false
+        if (text[start].isLowSurrogate() || (end < text.length && text[end].isLowSurrogate())) return false
+        previousEnd = end
+    }
+    return true
+}
 
 private fun Draft.validPosition() = start in 0..text.length && end in 0..text.length && first in 0..text.length
 

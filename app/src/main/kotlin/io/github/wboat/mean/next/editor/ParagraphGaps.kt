@@ -2,13 +2,29 @@ package io.github.wboat.mean.next.editor
 
 import android.graphics.Paint
 import android.text.Editable
+import android.text.Layout
 import android.text.NoCopySpan
 import android.text.Spanned
 import android.text.style.LineHeightSpan
+import android.text.style.UpdateLayout
+
+/** One character tracks the insertion site even when wrapping changes or earlier text moves. */
+internal class InlineSpace(val pixels: Int) : LineHeightSpan, UpdateLayout, NoCopySpan {
+    // StaticLayout consults all LineHeightSpans in the paragraph on *each* wrapped line.
+    override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, v: Int, fm: Paint.FontMetricsInt) {
+        val index = (text as? Spanned)?.getSpanStart(this) ?: return
+        if (index !in start until end) return
+        fm.descent += pixels
+        fm.bottom += pixels
+    }
+
+    fun extra(text: Spanned, lines: Layout, line: Int): Int =
+        if (text.getSpanStart(this) in lines.getLineStart(line) until lines.getLineEnd(line)) pixels else 0
+}
 
 /** LineHeightSpan is a WrapTogetherSpan. A document-wide span forces a full reflow on every edit. */
 internal class ParagraphGaps {
-    private class Gap(val pixels: Int) : LineHeightSpan, NoCopySpan {
+    private class Gap(val pixels: Int) : LineHeightSpan, UpdateLayout, NoCopySpan {
         override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, v: Int, fm: Paint.FontMetricsInt) {
             if (end <= start || text[end - 1] != '\n') return
             fm.descent += pixels

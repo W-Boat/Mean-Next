@@ -1,5 +1,7 @@
 package io.github.wboat.mean.next.store
 
+import io.github.wboat.mean.next.text.InkRange
+import org.json.JSONException
 import org.json.JSONObject
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -38,6 +40,11 @@ class NotebookTest {
         return cipher.iv + cipher.doFinal(bytes)
     }
 
+    private fun record(name: String, metadata: JSONObject, payload: ByteArray): ByteArray {
+        val header = legacy("$name.head", metadata.put("bytes", payload.size).toString().encodeToByteArray())
+        return ByteBuffer.allocate(4).putInt(header.size).array() + header + legacy("$name.text", payload, header)
+    }
+
     @Test fun opensOriginalPreferencesAndDraftWithoutRewritingEither() {
         val raw = """{"endpoint":"https://example.org/","model":"model","apiKey":"old-key","size":20,"spacing":1.4,
             "dark":true,"breathe":false,"motion":false,"serif":false,"offline":true}"""
@@ -46,9 +53,8 @@ class NotebookTest {
         val draft = Draft(id(), "旧稿\n正文", 4, 1, 12L)
         val bytes = draft.text.encodeToByteArray()
         val metadata = JSONObject().put("title", "旧稿").put("preview", "正文")
-            .put("updated", 12L).put("start", 4).put("end", 1).put("bytes", bytes.size)
-        val header = legacy("${draft.id}.head", metadata.toString().encodeToByteArray())
-        val record = ByteBuffer.allocate(4).putInt(header.size).array() + header + legacy("${draft.id}.text", bytes, header)
+            .put("updated", 12L).put("start", 4).put("end", 1)
+        val record = record(draft.id, metadata, bytes)
         val file = File(folder.root, "${draft.id}.draft").apply { writeBytes(record) }
         val book = notebook()
         assertEquals(Preferences("https://example.org/", "model", "old-key", 20f, 1.4f, true, false, false, false, true),
@@ -60,20 +66,57 @@ class NotebookTest {
         assertArrayEquals(record, file.readBytes())
     }
 
+    @Test fun opens030DraftAndSnapshotWithPositionsAndCanAddInkWithoutRewritingHistory() {
+        val draft = Draft(id(), "旧稿\n🌱文字", 6, 3, 17L, 3, -7)
+        val metadata = JSONObject().put("title", "旧稿").put("preview", "🌱文字").put("updated", 17L)
+            .put("start", 6).put("end", 3).put("first", 3).put("offset", -7).put("length", draft.text.length)
+        val text = draft.text.encodeToByteArray()
+        val original = record(draft.id, metadata, text)
+        val file = File(folder.root, "${draft.id}.draft").apply { writeBytes(original) }
+        val snapshot = Snapshot(folder.newFolder("history"), draft.id, id())
+        val history = record(snapshot.name, metadata.put("reason", "手动保存").put("time", 18L), text)
+        snapshot.file.writeBytes(history)
+        val book = notebook()
+        assertEquals(draft, book.load(draft.id))
+        assertArrayEquals(original, file.readBytes())
+        val marked = draft.copy(ink = listOf(InkRange(3, 5)), updated = 19L)
+        book.save(marked)
+        assertEquals(marked, notebook().load(draft.id))
+        assertEquals(draft, notebook().readVersion(draft.id, book.versions(draft.id).single().key))
+        assertArrayEquals(history, snapshot.file.readBytes())
+    }
+
     @Test fun preferencesRoundTripAndValidateBeforeReplacingSavedConsent() {
         val saved = Preferences(warm = true, gap = 8, strip = false, literalAt = true, mode = 0, pause = 15,
-            automatic = true, learning = true, person = "同桌", description = "偏好短句", useMemory = true)
+            automatic = true, learning = true, person = "同桌", description = "偏好短句", useMemory = true,
+            markdown = false, literalHash = true, chatDelay = 8, toolbar = "[\"" + "文".repeat(63_996) + "\"]")
         val book = notebook()
         book.setPreferences(saved)
-        assertFalse(File(folder.root, "preferences").readBytes().decodeToString().contains(saved.description))
+        val encrypted = File(folder.root, "preferences").readBytes().decodeToString()
+        assertFalse(encrypted.contains(saved.description))
+        assertFalse(encrypted.contains("文".repeat(8)))
         for (invalid in listOf(saved.copy(mode = -1), saved.copy(mode = 3), saved.copy(pause = 5), saved.copy(gap = 3),
+                saved.copy(toolbar = saved.toolbar + " "), saved.copy(chatDelay = 4),
                 saved.copy(person = " "), saved.copy(person = "名".repeat(33)), saved.copy(description = "文".repeat(501)))) {
             assertThrows(IllegalArgumentException::class.java) { book.setPreferences(invalid) }
         }
         assertEquals(saved, notebook().preferences())
-        val changed = saved.copy(mode = 2, pause = 8, automatic = false, learning = false)
+        val changed = saved.copy(mode = 2, pause = 8, automatic = false, learning = false, chatDelay = 15)
         book.setPreferences(changed)
         assertEquals(changed, notebook().preferences())
+    }
+
+    @Test fun malformedNewPreferencesCannotBeReplacedByDefaults() {
+        val metadata = JSONObject("""{"endpoint":"https://example.org/","model":"model","apiKey":"old-key",
+            "size":20,"spacing":1.4,"dark":true,"breathe":false,"motion":false,"serif":false,"offline":true}""")
+        val file = File(folder.root, "preferences")
+        for ((name, value) in mapOf("markdown" to "true", "literalHash" to 1, "toolbar" to false, "chatDelay" to "8")) {
+            val bytes = legacy("preferences", metadata.put(name, value).toString().encodeToByteArray())
+            file.writeBytes(bytes)
+            assertThrows(JSONException::class.java) { notebook().setPreferences(Preferences()) }
+            assertArrayEquals(bytes, file.readBytes())
+            metadata.remove(name)
+        }
     }
 
     @Test fun independentSettingsCannotBeReadAcrossNamesOrOverwrittenAfterDamage() {
@@ -105,12 +148,15 @@ class NotebookTest {
 
     @Test fun positionChangesLeaveLongTextAndOrderUntouchedAndCannotCrossRevisions() {
         val book = notebook()
-        val draft = Draft(id(), "长".repeat(100_000), 0, 1, 19L, 500, 8)
+        val draft = Draft(id(), "自🌱写\n".repeat(20_000), 0, 1, 19L, 500, 8,
+            ink = List(20_000) { InkRange(5 * it + 1, 5 * it + 3) })
         book.save(draft)
         val file = File(folder.root, "${draft.id}.draft")
         val original = file.readBytes()
-        val moved = draft.copy(start = 10, end = 2, first = 98_000, offset = -5)
-        book.savePosition(draft.id, 19L, 10, 2, 98_000, -5)
+        assertTrue(ByteBuffer.wrap(original).int <= 4096)
+        assertEquals(Head(draft.id, "自🌱写", "自🌱写", 19L), notebook().list().single())
+        val moved = draft.copy(start = 10, end = 3, first = 98_000, offset = -5)
+        book.savePosition(draft.id, 19L, 10, 3, 98_000, -5)
         book.savePosition(draft.id, 18L, 0, 0, 0, 0)
         assertThrows(IllegalArgumentException::class.java) { book.savePosition(draft.id, 19L, 0, 0, 100_001, 0) }
         assertEquals(moved, notebook().load(draft.id))
@@ -120,6 +166,56 @@ class NotebookTest {
         book.save(newText)
         assertEquals(newText, notebook().load(draft.id))
         assertTrue(book.versions(draft.id).isEmpty())
+    }
+
+    @Test fun invalidInkNeverReplacesTheCurrentDraftOrCreatesHistory() {
+        val book = notebook()
+        val draft = Draft(id(), "甲🌱乙", 0, 0, 1, ink = listOf(InkRange(1, 3)))
+        book.save(draft)
+        val file = File(folder.root, "${draft.id}.draft")
+        val original = file.readBytes()
+        for (ranges in listOf(listOf(InkRange(-1, 1)), listOf(InkRange(1, 1)), listOf(InkRange(0, 5)),
+                listOf(InkRange(2, 3)), listOf(InkRange(1, 2)), listOf(InkRange(0, 3), InkRange(1, 4)),
+                listOf(InkRange(3, 4), InkRange(0, 1)))) {
+            val invalid = draft.copy(ink = ranges)
+            assertThrows(IllegalArgumentException::class.java) { book.save(invalid) }
+            assertThrows(IllegalArgumentException::class.java) { book.protect(invalid, "手动保存") }
+        }
+        assertArrayEquals(original, file.readBytes())
+        assertTrue(book.versions(draft.id).isEmpty())
+    }
+
+    @Test fun malformedAuthenticatedInkIsNotTreatedAsUnmarkedTextOrOverwritten() {
+        val book = notebook()
+        val draft = Draft(id(), "文", 0, 0, 1)
+        val file = File(folder.root, "${draft.id}.draft")
+        val metadata = JSONObject().put("title", "文").put("preview", "").put("length", 1)
+            .put("updated", 1L).put("start", 0).put("end", 0)
+        for (bad in listOf(byteArrayOf(-1), ByteBuffer.allocate(5).put(-1).putInt(Int.MAX_VALUE).array(),
+                ByteBuffer.allocate(13).put(-1).putInt(1).putInt(0).putInt(2).array() + draft.text.encodeToByteArray())) {
+            val bytes = record(draft.id, metadata, bad)
+            file.writeBytes(bytes)
+            assertThrows(IOException::class.java) { book.load(draft.id) }
+            assertThrows(IOException::class.java) { book.save(draft) }
+            assertArrayEquals(bytes, file.readBytes())
+        }
+    }
+
+    @Test fun inkIsAuthenticatedWithTheExactHeaderEvenForIdenticalTextAndTime() {
+        val book = notebook()
+        val draft = Draft(id(), "甲乙", 0, 0, 1L, ink = listOf(InkRange(0, 1)))
+        book.save(draft)
+        val file = File(folder.root, "${draft.id}.draft")
+        val original = file.readBytes()
+        book.save(draft.copy(ink = listOf(InkRange(1, 2))))
+        val changed = file.readBytes()
+        val mixed = original.copyOfRange(0, 4 + ByteBuffer.wrap(original).int) +
+            changed.copyOfRange(4 + ByteBuffer.wrap(changed).int, changed.size)
+        file.writeBytes(mixed)
+        assertEquals(draft.text, book.list().single().title)
+        assertThrows(AEADBadTagException::class.java) { book.load(draft.id) }
+        assertThrows(AEADBadTagException::class.java) { book.save(draft) }
+        assertArrayEquals(mixed, file.readBytes())
     }
 
     @Test fun swappedPositionFallsBackToAuthenticatedDraftAndCannotBeOverwritten() {

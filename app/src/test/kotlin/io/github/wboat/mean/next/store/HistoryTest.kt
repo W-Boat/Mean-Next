@@ -1,5 +1,6 @@
 package io.github.wboat.mean.next.store
 
+import io.github.wboat.mean.next.text.InkRange
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -28,10 +29,11 @@ class HistoryTest {
 
     @Test fun clearProtectsTheExactLastRevisionAndReadingHistoryNeverChangesTheCurrentPaper() {
         val book = notebook()
-        val draft = Draft(id(), "# 车票\n她把车票放回了口袋。", 1, 3, 10L)
+        val draft = Draft(id(), "# 车票\n她把车票放回了口袋。", 1, 3, 10L, ink = listOf(InkRange(5, 7), InkRange(9, 12)))
         book.save(draft)
         book.savePosition(draft.id, 10L, 6, 2, 4, -3)
         val before = book.load(draft.id)
+        assertEquals(draft.copy(start = 6, end = 2, first = 4, offset = -3), before)
         val cleared = Draft(draft.id, "", 0, 0, 11L)
         book.setLastId(draft.id)
         book.save(cleared)
@@ -47,6 +49,21 @@ class HistoryTest {
         assertEquals(cleared, reopened.load(draft.id))
         assertEquals(1, reopened.list().size)
         assertThrows(IllegalArgumentException::class.java) { book.readVersion(draft.id, "../mind") }
+        val restored = reopened.readVersion(draft.id, entry.key).copy(updated = 12L)
+        reopened.save(restored)
+        assertEquals(restored, notebook().load(draft.id))
+    }
+
+    @Test fun identicalWordsWithDifferentInkRemainIndependentlyRestorableAfterDoubleProtection() {
+        val book = notebook()
+        val saved = Draft(id(), "另一种写法", 0, 0, 1L, ink = listOf(InkRange(0, 2)))
+        val unsaved = saved.copy(updated = 2L, ink = listOf(InkRange(2, 5)))
+        book.save(saved)
+        book.protect(unsaved, "清空前")
+        book.save(Draft(saved.id, "", 0, 0, 3L))
+        val reopened = notebook()
+        val copies = reopened.versions(saved.id).map { reopened.readVersion(saved.id, it.key) }
+        assertEquals(listOf(saved, unsaved), copies)
     }
 
     @Test fun aFailedProtectionCannotEmptyTheOnlyReadableCopy() {

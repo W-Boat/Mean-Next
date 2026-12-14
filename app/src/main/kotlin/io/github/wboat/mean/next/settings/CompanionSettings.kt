@@ -3,7 +3,6 @@ package io.github.wboat.mean.next.settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
@@ -13,6 +12,7 @@ import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.ui.Field
 import io.github.wboat.mean.next.ui.LineRow
 import io.github.wboat.mean.next.ui.SectionTitle
+import io.github.wboat.mean.next.ui.TextButton
 import io.github.wboat.mean.next.ui.ToggleRow
 
 internal fun modeLabel(mode: Int) = when (mode) {
@@ -79,7 +79,7 @@ internal fun CompanionPage(
 private fun SendPermission(form: SettingsForm, enabled: Boolean, automatic: Boolean, available: Boolean) {
     val p = form.draft
     val checked = if (automatic) p.automatic else p.useMemory
-    var asking by remember(p.endpoint, p.model, p.apiKey) { mutableStateOf(false) }
+    var asking by remember(p.endpoint, p.model, p.apiKey, available, enabled) { mutableStateOf(false) }
     val title = if (automatic) "自动联网短答" else "向当前服务发送偏好"
     val scope = if (automatic) {
         "停笔后判断适合接话时，自动发送当前完整句，不附带全文或偏好。每次请求都可能产生模型费用。"
@@ -89,19 +89,18 @@ private fun SendPermission(form: SettingsForm, enabled: Boolean, automatic: Bool
     fun change(value: Boolean) {
         form.update(if (automatic) p.copy(automatic = value) else p.copy(useMemory = value))
     }
-    ToggleRow(
-        title, checked, "${p.model} · $scope" + if (!available) " 当前暂停。" else "",
-        enabled && (available || checked),
-    ) { if (it) asking = true else change(false) }
     if (asking && available && enabled) {
         ConfirmAction(
-            "允许$title？", "模型　${p.model}\n服务　${p.endpoint}\n\n$scope\n\n仅授权此连接，点「保存」后生效。",
+            "允许$title？", "模型　${p.model}\n服务　${p.endpoint}\n$scope\n仅授权此连接，点「保存」后生效。",
             "允许", { asking = false }, destructive = false,
         ) {
             asking = false
             change(true)
         }
-    }
+    } else ToggleRow(
+        title, checked, "${p.model} · $scope" + if (!available) " 当前暂停。" else "",
+        enabled && (available || checked),
+    ) { if (it) asking = true else change(false) }
 }
 
 @Composable
@@ -111,12 +110,12 @@ internal fun StylePage(
 ) {
     val p = form.draft
     SectionTitle("伙伴称呼")
-    Field(p.person, "伙伴", Modifier.semantics { contentDescription = "伙伴称呼" }) {
+    Field(p.person, "伙伴", Modifier.semantics { contentDescription = "伙伴称呼" }, enabled = enabled) {
         if (enabled) form.update(form.draft.copy(person = it))
     }
     if (p.person.isBlank() || p.person.length > 32) Note("请填写称呼，最多 32 个字符。", true)
     SectionTitle("希望伙伴怎样回应")
-    Field(p.description, "例如，只提问，不续写", Modifier.semantics { contentDescription = "明确偏好" }, singleLine = false) {
+    Field(p.description, "例如，只提问，不续写", Modifier.semantics { contentDescription = "明确偏好" }, singleLine = false, enabled = enabled) {
         if (enabled) form.update(form.draft.copy(description = it))
     }
     if (p.description.length > 500) Note("偏好最多 500 个字符。", true)
@@ -154,7 +153,7 @@ private fun FeedbackActions(enabled: Boolean, canUndo: Boolean, onMind: (String,
         }
         Note("操作立即生效。手动记忆会保留。")
     }
-    if (reset) ConfirmAction(
+    if (reset && enabled) ConfirmAction(
         "重置学习记录？", "立即清除反馈、自动记忆、文风摘要和冷却记录。保留手动记忆和你填写的偏好。",
         "重置", { reset = false },
     ) {

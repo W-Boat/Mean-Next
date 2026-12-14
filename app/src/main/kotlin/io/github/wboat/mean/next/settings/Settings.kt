@@ -11,13 +11,18 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.store.Preferences
 import io.github.wboat.mean.next.ui.LineRow
 import io.github.wboat.mean.next.ui.PageBar
 import io.github.wboat.mean.next.ui.SectionTitle
+import io.github.wboat.mean.next.ui.TextButton
 import io.github.wboat.mean.next.ui.ToggleRow
+import io.github.wboat.mean.next.ui.pageMotion
 
 private enum class Page(val title: String) {
     HOME("设置"), CONNECTION("模型连接"), PAPER("纸面排版"), INPUT("输入与动效"),
@@ -29,6 +34,7 @@ private class Destination(val page: Page, val scroll: ScrollState = ScrollState(
 private class SettingsNavigation(root: Page) {
     private var stack by mutableStateOf(listOf(Destination(root)))
     val current get() = stack.last()
+    val depth get() = stack.size
     var pending by mutableStateOf<(() -> Unit)?>(null)
     fun open(page: Page) { stack = stack + Destination(page) }
     fun leave(changed: Boolean, action: () -> Unit) {
@@ -65,6 +71,7 @@ internal fun Settings(
     val connection = form.connection()
     val nav = remember(root) { SettingsNavigation(root) }
     val current = nav.current
+    val editing = !saving && nav.pending == null
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val clearFocus: () -> Unit = {
@@ -72,20 +79,21 @@ internal fun Settings(
         keyboard?.hide()
     }
     val open: (Page) -> Unit = { page ->
-        if (!saving) { clearFocus(); nav.open(page) }
+        if (editing) { clearFocus(); nav.open(page) }
     }
     val back: () -> Unit = {
-        if (!saving) { clearFocus(); nav.back(form.changed, onBack) }
+        if (nav.pending != null) nav.pending = null
+        else if (!saving) { clearFocus(); nav.back(form.changed, onBack) }
     }
     BackHandler(onBack = back)
-    val canSave = !saving && form.changed && connection.valid && form.styleValid
+    val canSave = editing && form.changed && connection.valid && form.styleValid
     // Neither secret input nor local memories and writing preferences belong in the activity state.
     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().pageMotion(current, nav.depth)) {
             PageBar(
                 title = current.page.title, onBack = back,
                 action = when {
-                    current.page == Page.MEMORY -> ""
+                    current.page == Page.MEMORY || nav.pending != null -> ""
                     saving -> "保存中"
                     else -> "保存"
                 },
@@ -98,8 +106,18 @@ internal fun Settings(
                 },
             )
             key(current) {
+                if (nav.pending != null) {
+                    Column(Modifier.heightIn(max = 232.dp).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
+                        ConfirmAction("放弃未保存的设置？", "已立即生效的操作会保留。", "放弃修改", { nav.pending = null }) {
+                            val action = nav.pending
+                            nav.pending = null
+                            action?.invoke()
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                }
                 if (current.page == Page.MEMORY) {
-                    MemoryPage(mind, !saving, prefs.useMemory, onMind)
+                    MemoryPage(mind, editing, prefs.useMemory, onMind)
                 } else Column(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(current.scroll)
                         .padding(horizontal = 22.dp).padding(bottom = 36.dp),
@@ -119,25 +137,29 @@ internal fun Settings(
                                 if (draft.dark) "深色" else if (draft.warm) "暖纸" else "白纸",
                                 if (draft.serif) "宋体" else "系统字体", "${draft.size.toInt()} sp",
                             ).joinToString(" · ")) { open(Page.PAPER) }
-                            LineRow("输入与动效", if (draft.literalAt) "@ 作为普通字符" else "输入 @ 唤出伙伴") {
+                            LineRow("输入与动效", listOfNotNull(
+                                if (draft.literalAt) null else "@ 提问",
+                                if (draft.literalHash) null else "# 发送",
+                                "连聊停笔 ${draft.chatDelay} 秒",
+                            ).joinToString(" · ")) {
                                 open(Page.INPUT)
                             }
                             SectionTitle("隐私")
-                            OfflineSetting(form, !saving)
-                            PrivateSetting(privatePaper, !saving, onPrivate)
+                            OfflineSetting(form, editing)
+                            PrivateSetting(privatePaper, editing, onPrivate)
                         }
-                        Page.CONNECTION -> ConnectionPage(form, connection, !saving, connectionOnly)
-                        Page.PAPER -> PaperPage(form, !saving)
-                        Page.INPUT -> InputPage(form, !saving)
+                        Page.CONNECTION -> ConnectionPage(form, connection, editing, connectionOnly)
+                        Page.PAPER -> PaperPage(form, editing)
+                        Page.INPUT -> InputPage(form, editing)
                         Page.COMPANION -> CompanionPage(
-                            form, connection, !saving, mind, reason, privatePaper, onPrivate, quiet,
-                            onQuiet = { if (!saving) { clearFocus(); nav.leave(form.changed, onQuiet) } }, onConnect = { open(Page.CONNECTION) },
+                            form, connection, editing, mind, reason, privatePaper, onPrivate, quiet,
+                            onQuiet = { if (editing) { clearFocus(); nav.leave(form.changed, onQuiet) } }, onConnect = { open(Page.CONNECTION) },
                             onStyle = { open(Page.STYLE) }, onMemories = { open(Page.MEMORY) },
                         )
-                        Page.STYLE -> StylePage(form, connection, !saving, mind, privatePaper, quiet, onMind)
+                        Page.STYLE -> StylePage(form, connection, editing, mind, privatePaper, quiet, onMind)
                         Page.MEMORY -> Unit
                     }
-                    if (form.changed) {
+                    if (form.changed && nav.pending == null) {
                         Spacer(Modifier.height(16.dp))
                         when {
                             !connection.valid && current.page != Page.CONNECTION -> Note("模型连接尚未填完，请返回检查。", true)
@@ -146,13 +168,6 @@ internal fun Settings(
                         }
                     }
                 }
-            }
-        }
-        if (nav.pending != null) {
-            ConfirmAction("放弃未保存的设置？", "已立即生效的操作会保留。", "放弃修改", { nav.pending = null }) {
-                val action = nav.pending
-                nav.pending = null
-                action?.invoke()
             }
         }
     }
@@ -167,7 +182,7 @@ internal fun OfflineSetting(form: SettingsForm, enabled: Boolean) {
 
 @Composable
 internal fun PrivateSetting(privatePaper: Boolean, enabled: Boolean, onPrivate: (Boolean) -> Unit) {
-    ToggleRow("本篇私密", privatePaper, "立即生效。停用自动陪伴、学习和偏好。手动确认后，仅发送指令和明确选中的文字。", enabled, onPrivate)
+    ToggleRow("本篇私密", privatePaper, "立即生效。暂停自动陪伴、连聊、学习和偏好共享。手动提问需逐次确认。", enabled, onPrivate)
 }
 
 @Composable
@@ -178,19 +193,21 @@ internal fun Note(text: String, error: Boolean = false) {
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ConfirmAction(
     title: String, message: String, action: String, dismiss: () -> Unit,
     destructive: Boolean = true, confirm: () -> Unit,
 ) {
-    AlertDialog(
-        onDismissRequest = dismiss, title = { Text(title) },
-        text = { Text(message, Modifier.verticalScroll(rememberScrollState())) },
-        confirmButton = {
+    BackHandler(onBack = dismiss)
+    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
+        Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
+        Note(message)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            TextButton(onClick = dismiss) { Text("取消") }
             TextButton(onClick = confirm) {
                 Text(action, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
             }
-        },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
-    )
+        }
+    }
 }

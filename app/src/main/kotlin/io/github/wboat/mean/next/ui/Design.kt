@@ -1,10 +1,22 @@
 package io.github.wboat.mean.next.ui
 
+import android.animation.ValueAnimator
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.FocusInteraction
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
@@ -17,10 +29,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -28,8 +44,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 private val light = lightColorScheme(
     primary = Color(0xff234eab), onPrimary = Color.White, background = Color.White,
@@ -50,8 +70,143 @@ private val ivory = light.copy(background = Color(0xfffffcf7), surface = Color(0
     onBackground = Color(0xff302c29), onSurface = Color(0xff302c29), onSurfaceVariant = Color(0xff69625c),
     outlineVariant = Color(0xffe5e0dc), surfaceVariant = Color(0xfff5f0ea), surfaceContainerLow = Color(0xfff5f0ea))
 
+internal val LocalMotion = compositionLocalOf { true }
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable internal fun NextTheme(dark: Boolean, warm: Boolean = false, content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = when { dark -> night; warm -> ivory; else -> light }, content = content)
+    MaterialTheme(colorScheme = when { dark -> night; warm -> ivory; else -> light }) {
+        // Material components install their own ripple even when LocalIndication is overridden.
+        CompositionLocalProvider(LocalRippleConfiguration provides null) { content() }
+    }
+}
+
+@Composable internal fun Feedback(enabled: Boolean, content: @Composable () -> Unit) {
+    var systemMotion by remember { mutableStateOf(ValueAnimator.areAnimatorsEnabled()) }
+    DisposableEffect(Unit) {
+        val listener = ValueAnimator.DurationScaleChangeListener { systemMotion = it > 0f }
+        ValueAnimator.registerDurationScaleChangeListener(listener)
+        onDispose { ValueAnimator.unregisterDurationScaleChangeListener(listener) }
+    }
+    val motion = enabled && systemMotion
+    CompositionLocalProvider(
+        LocalMotion provides motion,
+        LocalIndication provides PaperPress(motion, MaterialTheme.colorScheme.onSurface),
+        content = content,
+    )
+}
+
+private data class PaperPress(val motion: Boolean, val ink: Color) : IndicationNodeFactory {
+    override fun create(interactionSource: InteractionSource) = PressNode(interactionSource, motion, ink)
+}
+
+private class PressNode(
+    private val source: InteractionSource, private val motion: Boolean, private val ink: Color,
+) : Modifier.Node(), DrawModifierNode {
+    private val pressure = Animatable(0f)
+    private var focused by mutableStateOf(false)
+
+    override fun onAttach() {
+        coroutineScope.launch {
+            pressure.snapTo(0f)
+            focused = false
+            var animation: Job? = null
+            val presses = mutableSetOf<PressInteraction.Press>()
+            source.interactions.collect { event ->
+                when (event) {
+                    is FocusInteraction.Focus -> { focused = true; return@collect }
+                    is FocusInteraction.Unfocus -> { focused = false; return@collect }
+                    is PressInteraction.Press -> presses.add(event)
+                    is PressInteraction.Release -> presses.remove(event.press)
+                    is PressInteraction.Cancel -> presses.remove(event.press)
+                    else -> return@collect
+                }
+                val down = presses.isNotEmpty()
+                val target = if (down) 1f else 0f
+                animation?.cancel()
+                if (!motion) pressure.snapTo(target) else animation = launch {
+                    // A quick tap in a scrolling row can dispatch both events in the same frame.
+                    if (event is PressInteraction.Release && pressure.value < .5f) pressure.snapTo(.5f)
+                    pressure.animateTo(target, tween(if (down) 85 else 165, easing = LinearOutSlowInEasing))
+                }
+            }
+        }
+    }
+
+    override fun ContentDrawScope.draw() {
+        val amount = pressure.value
+        if (amount == 0f && !focused) {
+            drawContent()
+            return
+        }
+        val inset = minOf(.035f, 3.dp.toPx() / size.maxDimension.coerceAtLeast(1f))
+        val radius = CornerRadius(minOf(14.dp.toPx(), size.minDimension / 2f))
+        scale(if (motion) 1f - inset * amount else 1f) {
+            this@draw.drawContent()
+            drawRoundRect(ink.copy(alpha = amount * .075f), cornerRadius = radius)
+            if (focused) drawRoundRect(ink.copy(alpha = .58f), cornerRadius = radius, style = Stroke(2.dp.toPx()))
+        }
+    }
+}
+
+// Use the same press source as the Material surface. No second click handler or semantics node.
+@Composable internal fun TextButton(
+    onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    shape: Shape = ButtonDefaults.textShape, colors: ButtonColors = ButtonDefaults.textButtonColors(),
+    elevation: ButtonElevation? = null, border: BorderStroke? = null,
+    contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
+    interactionSource: MutableInteractionSource? = null, content: @Composable RowScope.() -> Unit,
+) {
+    val source = interactionSource ?: remember { MutableInteractionSource() }
+    androidx.compose.material3.TextButton(onClick, modifier.indication(source, LocalIndication.current), enabled,
+        shape, colors, elevation, border, contentPadding, source, content)
+}
+
+@Composable internal fun Button(
+    onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    shape: Shape = ButtonDefaults.shape, colors: ButtonColors = ButtonDefaults.buttonColors(),
+    elevation: ButtonElevation? = null, border: BorderStroke? = null,
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    interactionSource: MutableInteractionSource? = null, content: @Composable RowScope.() -> Unit,
+) {
+    val source = interactionSource ?: remember { MutableInteractionSource() }
+    androidx.compose.material3.Button(onClick, modifier.indication(source, LocalIndication.current), enabled,
+        shape, colors, elevation, border, contentPadding, source, content)
+}
+
+@Composable internal fun OutlinedButton(
+    onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
+    shape: Shape = ButtonDefaults.outlinedShape, colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
+    elevation: ButtonElevation? = null, border: BorderStroke? = ButtonDefaults.outlinedButtonBorder(enabled),
+    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
+    interactionSource: MutableInteractionSource? = null, content: @Composable RowScope.() -> Unit,
+) {
+    val source = interactionSource ?: remember { MutableInteractionSource() }
+    androidx.compose.material3.OutlinedButton(onClick, modifier.indication(source, LocalIndication.current), enabled,
+        shape, colors, elevation, border, contentPadding, source, content)
+}
+
+private class LastPage(var destination: Any, var depth: Int)
+
+/** Animate only the destination. Retaining an outgoing AndroidView would keep a second input connection alive. */
+@Composable internal fun Modifier.pageMotion(destination: Any, depth: Int): Modifier {
+    val motion = LocalMotion.current
+    val previous = remember { LastPage(destination, depth) }
+    val slide = remember(destination, depth, motion) {
+        Animatable(when {
+            !motion || previous.destination == destination -> 0f
+            previous.depth > depth -> -1f
+            else -> 1f
+        })
+    }
+    SideEffect { previous.destination = destination; previous.depth = depth }
+    LaunchedEffect(slide) {
+        if (slide.value != 0f) slide.animateTo(0f, tween(if (slide.value > 0f) 245 else 195, easing = LinearOutSlowInEasing))
+    }
+    if (!motion) return this
+    return graphicsLayer {
+        translationX = slide.value * minOf(size.width * .055f, 24.dp.toPx())
+        alpha = 1f - .38f * abs(slide.value)
+    }
 }
 
 internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, REDO, EXPORT, ARROW, SEND, STOP, MOON }
@@ -109,7 +264,7 @@ internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, REDO, EXPORT, ARR
 @Composable internal fun PageBar(title: String, onBack: () -> Unit, action: String, enabled: Boolean, onAction: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(Mark.BACK, "返回", onClick = onBack)
-        Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+        Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
         if (action.isNotBlank()) TextButton(enabled = enabled, onClick = onAction) { Text(action, fontSize = 16.sp) }
     }
 }
@@ -132,10 +287,17 @@ internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, REDO, EXPORT, ARR
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         RowText(title, detail)
         val colors = MaterialTheme.colorScheme
-        Box(Modifier.size(43.dp, 26.dp).background(if (checked) colors.primary else colors.onSurface.copy(.23f), CircleShape)
-            .padding(3.dp), contentAlignment = if (checked) Alignment.CenterEnd else Alignment.CenterStart) {
-            Box(Modifier.size(20.dp).background(if (checked) colors.onPrimary else Color.White, CircleShape))
-        }
+        val target = if (checked) 1f else 0f
+        val travel = if (LocalMotion.current) animateFloatAsState(target,
+            tween(170, easing = LinearOutSlowInEasing), label = "开关") else null
+        Spacer(Modifier.size(43.dp, 26.dp).drawBehind {
+            val fraction = travel?.value ?: target
+            val x = if (layoutDirection == LayoutDirection.Rtl) 1f - fraction else fraction
+            val half = size.height / 2f
+            drawRoundRect(lerp(colors.onSurface.copy(.23f), colors.primary, fraction), cornerRadius = CornerRadius(half))
+            drawCircle(lerp(Color.White, colors.onPrimary, fraction), radius = half - 3.dp.toPx(),
+                center = Offset(half + x * (size.width - size.height), half))
+        })
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 }
@@ -150,7 +312,8 @@ internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, REDO, EXPORT, ARR
 }
 
 @Composable internal fun Field(value: String, hint: String, modifier: Modifier = Modifier,
-                               secret: Boolean = false, singleLine: Boolean = true, onEdit: (String) -> Unit) {
+                               secret: Boolean = false, singleLine: Boolean = true, enabled: Boolean = true,
+                               onEdit: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -158,7 +321,7 @@ internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, REDO, EXPORT, ARR
     BasicTextField(value, onEdit, modifier.fillMaxWidth().heightIn(min = 50.dp).background(colors.surfaceVariant, shape)
         .border(1.dp, if (focused) colors.primary.copy(.48f) else Color.Transparent, shape)
         .semantics { contentDescription = hint }.padding(horizontal = 14.dp, vertical = 11.dp),
-        singleLine = singleLine, maxLines = if (singleLine) 1 else 4,
+        enabled = enabled, singleLine = singleLine, maxLines = if (singleLine) 1 else 4,
         textStyle = TextStyle(color = colors.onSurface, fontSize = 16.sp, lineHeight = 24.sp),
         interactionSource = interaction, cursorBrush = SolidColor(colors.primary),
         keyboardOptions = KeyboardOptions(keyboardType = if (secret) KeyboardType.Password else KeyboardType.Text,

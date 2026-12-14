@@ -18,19 +18,20 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextLayoutResult
@@ -41,45 +42,109 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.doAfterTextChanged
 import io.github.wboat.mean.next.R
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 @Composable internal fun Inline(
     s: Studio, q: Question, onAdopt: () -> Unit, onLiteral: () -> Unit, onKeep: () -> Unit,
-    modifier: Modifier = Modifier,
+    modifier: Modifier = Modifier, onSaveTurn: (Int) -> Unit = {},
 ) = key(q) {
-    val colors = MaterialTheme.colorScheme
     val p = s.prefs
-    val motion = p.motion && ValueAnimator.areAnimatorsEnabled()
+    val motion = p.motion && LocalMotion.current && ValueAnimator.areAnimatorsEnabled()
     val body = passageStyle(s)
-    BoxWithConstraints(modifier.fillMaxWidth().testTag("inline")) {
-        when {
-            q.stale -> TextButton(onClick = s::dismissQuestion) { Text("正文已改变，关闭建议") }
-            q.running -> Row(Modifier.heightIn(min = 48.dp).clickable(role = Role.Button,
-                onClickLabel = "停止回答", onClick = { s.stop(q) }).padding(end = 12.dp)
-                .semantics { liveRegion = LiveRegionMode.Polite }, verticalAlignment = Alignment.CenterVertically) {
-                PartnerPen(motion && p.breathe)
-                Text("停止回答", Modifier.padding(start = 12.dp), color = colors.primary, fontSize = 14.sp)
-            }
-            q.complete -> Replies(s, q, body, motion, onAdopt)
-            q.auto -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                PartnerPen(motion && p.breathe)
-                val hint = if (q.error.isEmpty()) q.hint.ifBlank { "问伙伴" } else "没能回答，查看原因"
-                Text(hint, style = body, color = colors.primary,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).combinedClickable(
-                        role = Role.Button, onClickLabel = "查看引用并确认提问", onLongClickLabel = "查看提问",
-                        onLongClick = { s.detail(q) }, onClick = { s.detail(q) })
-                        .inkSwipes(q, motion) { if (it == "skip") s.skip(q) else s.detail(q) }
-                        .padding(start = 10.dp, top = 6.dp, bottom = 6.dp))
-                TextButton(onClick = { s.skip(q) }) { Text("略过") }
-            }
-            else -> {
-                val narrow = maxWidth < 280.dp || LocalDensity.current.fontScale > 1.35f
-                ComposeRequest(s, q, onLiteral, onKeep, maxHeight < 100.dp, narrow)
-                val arriving = remember(q) { q.typed && q.input.isEmpty() }
-                if (motion && arriving) MeltAt(q, body)
+    val draft = remember { DraftInput() }
+    val scope = rememberCoroutineScope()
+    val exit = remember { Animatable(0f) }
+    var closing by remember { mutableStateOf(false) }
+    fun close(skip: Boolean) {
+        if (closing || s.question !== q || s.blocked) return
+        closing = true
+        s.pauseChat(q)
+        scope.launch {
+            if (motion) exit.animateTo(1f, tween(145, easing = FastOutSlowInEasing))
+            if (s.question === q) {
+                if (skip) s.skip(q) else s.dismissQuestion()
             }
         }
+    }
+    BoxWithConstraints(modifier.fillMaxWidth().testTag("inline").graphicsLayer {
+        transformOrigin = TransformOrigin(0f, 0f)
+        translationY = -10.dp.toPx() * exit.value
+        scaleY = 1f - .24f * exit.value
+        alpha = 1f - exit.value
+    }) {
+        val short = maxHeight < 154.dp
+        val pinStop = q.running && maxHeight >= 100.dp
+        val scroll = rememberScrollState()
+        var historyHeight by remember { mutableIntStateOf(0) }
+        // Keep the previous line in sight without following every arriving token or stealing a manual scroll.
+        val peek = with(LocalDensity.current) {
+            minOf(if (short) 28.dp else 48.dp, (maxHeight - 92.dp).coerceAtLeast(0.dp)).roundToPx()
+        }
+        LaunchedEffect(historyHeight, q.running || q.complete, short) {
+            scroll.scrollTo((historyHeight - peek).coerceAtLeast(0))
+        }
+        Column(Modifier.fillMaxWidth()) {
+            Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll)) {
+                if (q.thread.isNotEmpty() && !q.stale) {
+                    Column(Modifier.fillMaxWidth().onSizeChanged { historyHeight = it.height }) {
+                        q.thread.forEachIndexed { index, text ->
+                            key(index, text) {
+                                fun act(action: () -> Unit) {
+                                    if (closing || s.blocked || s.question !== q || q.running ||
+                                        q.thread.getOrNull(index) != text || draft.field?.ready() == false) return
+                                    s.pauseChat(q)
+                                    action()
+                                }
+                                val saveLabel = if (index == 0 && q.originalRewrite) "替换原句" else "保留这段为正文"
+                                AnswerLine(text, body, motion, "继续这一段", saveLabel, "丢弃这段",
+                                    modifier = Modifier.testTag("thread-answer-$index"),
+                                    enabled = !q.running && !s.blocked,
+                                    follow = { act { s.resumeTurn(q, index) } },
+                                    save = { act { onSaveTurn(index) } }, discard = { act { s.discardTurn(q, index) } })
+                            }
+                        }
+                    }
+                }
+                Box(Modifier.fillMaxWidth()) {
+                    when {
+                        q.stale -> InlineAction("正文已改变，关闭建议") { close(false) }
+                        q.running -> Column {
+                            if (!pinStop) StopLine(s, q, motion) { close(false) }
+                            StreamingAnswer(q, body, motion)
+                        }
+                        q.complete -> Replies(s, q, body, motion, closing, onAdopt, ::close)
+                        q.auto && !s.expanded -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            PartnerPen(motion && p.breathe)
+                            Text(q.error.ifBlank { q.hint.ifBlank { "问伙伴" } }, style = body,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                    .inkSwipes(q, motion, { s.detail(q) }, { close(true) })
+                                    .clickable(role = Role.Button,
+                                        onClickLabel = "核对原句与提问", onClick = { s.detail(q) })
+                                    .padding(start = 10.dp, top = 6.dp, bottom = 6.dp))
+                            InlineAction("略过") { close(true) }
+                        }
+                        else -> {
+                            ComposeRequest(s, q, draft, onLiteral, onKeep, motion, short, closing) { close(false) }
+                            val arriving = remember { q.typed && q.input.isEmpty() }
+                            if (motion && arriving) MeltAt(q, body)
+                        }
+                    }
+                    if (motion && q.running && !q.quick && q.input.isNotBlank()) SentInk(q.input, body)
+                }
+            }
+            if (pinStop) StopLine(s, q, motion) { close(false) }
+        }
+    }
+}
+
+@Composable private fun StopLine(s: Studio, q: Question, motion: Boolean, close: () -> Unit) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+        PartnerPen(motion && s.prefs.breathe)
+        InlineAction("停止回答", accented = true) { s.stop(q) }
+        if (q.continuous) InlineAction("结束对话", click = close)
     }
 }
 
@@ -98,84 +163,101 @@ import kotlin.math.roundToInt
         })
 }
 
+// Only a non-interactive copy lingers. The native field relinquishes the IME immediately on send.
+@Composable private fun SentInk(text: String, body: TextStyle) {
+    val fade = remember { Animatable(0f) }
+    var done by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        fade.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+        done = true
+    }
+    if (!done) Text(text, style = body, color = MaterialTheme.colorScheme.primary, maxLines = 3,
+        modifier = Modifier.clearAndSetSemantics { }.padding(top = 6.dp).graphicsLayer {
+            val t = fade.value
+            transformOrigin = TransformOrigin(0f, .5f)
+            scaleY = 1f - .96f * t
+            scaleX = 1f - .28f * t
+            translationY = -7.dp.toPx() * t
+            alpha = 1f - t * t
+        })
+}
+
 @Composable private fun ComposeRequest(
-    s: Studio, q: Question, onLiteral: () -> Unit, onKeep: () -> Unit, tight: Boolean, narrow: Boolean,
+    s: Studio, q: Question, draft: DraftInput, onLiteral: () -> Unit, onKeep: () -> Unit,
+    motion: Boolean, short: Boolean, closing: Boolean, close: () -> Unit,
 ) {
     val p = s.prefs
     val colors = MaterialTheme.colorScheme
-    val draft = remember(q) { DraftInput() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    val quoted = q.includeQuote && q.quote.isNotBlank()
-    val hasGuidance = s.guidance.isNotBlank()
-    val confirm = !q.quietOnly && (!p.connected || q.unsupported || q.parent.isNotBlank() ||
-        hasGuidance || q.error.isNotBlank() || tight || narrow || p.model.length > 24 ||
-        (quoted && (q.quote.length + p.model.length > 24 || '\n' in q.quote || '\n' in q.input)))
-    val local = q.quietOnly
+    val oneTime = s.privatePaper || p.mode == 0
+    val connect = !p.connected && !q.quietOnly
     fun submit() {
-        if (!draft.ready() || s.blocked) return
-        if (confirm || local != q.quietOnly || !local && draft.scopeClipped) { s.detail(q); return }
-        if (!q.readyToSend) return
-        keyboard?.hide()
-        s.send(q)
+        if (closing || !draft.ready() || s.blocked || s.connecting || s.question !== q) return
+        s.pauseChat(q)
+        when {
+            q.unsupported -> { q.kind = "讨论"; q.error = "" }
+            !q.quietOnly && !s.prefs.connected -> s.settings(true)
+            q.readyToSend -> s.send(q)
+        }
     }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+    fun toggle() {
+        if (closing || !draft.ready() || s.blocked) return
+        s.pauseChat(q)
+        if (s.expanded) s.collapse(q) else s.detail(q)
+    }
+    Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            InstructionField(s, q, draft, true, ::submit, onLiteral, Modifier.weight(1f))
-            if (!narrow) TextButton(onClick = { if (draft.ready()) s.detail(q) }) { Text(q.kind, maxLines = 1) }
-            TextButton(onClick = ::submit, enabled = !s.blocked && (confirm || q.readyToSend),
-                modifier = Modifier.testTag("send")) {
-                Text(when {
-                    q.quietOnly -> "陪我"
-                    q.unsupported -> "说明"
-                    !p.connected -> "连接"
-                    confirm -> "核对"
-                    p.mode == 0 -> "仅这一次"
-                    else -> "发送"
-                })
+            InstructionField(s, q, draft, ::submit, onLiteral, Modifier.weight(1f), short)
+            InlineAction(when {
+                q.unsupported -> "改为讨论"
+                q.quietOnly -> "陪我"
+                connect -> "连接"
+                oneTime -> "仅这一次"
+                else -> "发送"
+            }, Modifier.testTag("send"), enabled = !closing && !s.blocked && (connect || q.unsupported || q.readyToSend),
+                accented = true, click = ::submit)
+            IconAction(Mark.CLOSE, if (q.continuous) "结束对话并丢弃暂留回答" else "取消临时指令", onClick = close)
+        }
+        if (q.error.isNotBlank()) InlineNote(q.error, error = true)
+        if (q.continuous && s.sensing && !connect && !q.quietOnly) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                val seconds = q.countdown
+                if (seconds > 0) InlineAction("${seconds} 秒后发送 · 停止", Modifier.weight(1f).testTag("pause-chat"), accented = true) {
+                    s.pauseChat(q)
+                } else Box(Modifier.weight(1f)) {
+                    InlineNote(when {
+                        s.expanded -> "核对中，暂停自动发送"
+                        q.input.isNotBlank() -> "已暂停，继续输入后重新计时"
+                        q.parent != q.thread.lastOrNull() -> "停笔 ${p.chatDelay} 秒发送，只带所选回答"
+                        else -> "停笔 ${p.chatDelay} 秒发送，只带上次回答"
+                    })
+                }
+                InlineAction(if (s.expanded) "收起" else "核对", click = ::toggle)
             }
-            IconAction(Mark.CLOSE, "取消临时指令", onClick = s::dismissQuestion)
-        }
-        val scope = when {
-            q.unsupported -> if (q.kind == "查证") "无法直接查证，可改为讨论" else "无法执行任务，可改为讨论"
-            q.quietOnly -> "本机陪伴，不联网"
-            p.offline -> "完全离线，要求保留在本机"
-            !p.connected -> "连接后需确认发送"
-            else -> p.model + (if (p.mode == 0) " · 仅这一次" else "") +
-                (if (q.parent.isNotBlank()) " · 追问" else "") + (if (hasGuidance) " · 含偏好" else "")
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(if (quoted && !q.quietOnly) "$scope · 引用「${q.quote}」" else scope,
-                Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button,
-                    onClickLabel = "核对发送范围", onClick = { if (draft.ready()) s.detail(q) }).padding(vertical = 6.dp),
-                maxLines = 2, overflow = TextOverflow.Ellipsis, onTextLayout = { draft.scopeClipped = it.hasVisualOverflow },
+        } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(requestSummary(s, q), Modifier.weight(1f).heightIn(min = 48.dp)
+                .clickable(role = Role.Button,
+                    onClickLabel = if (s.expanded) "收起发送范围" else "核对发送范围", onClick = ::toggle)
+                .padding(vertical = 5.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurfaceVariant)
-            if (!narrow && !q.quietOnly && !q.rewrite && q.quote.isNotBlank()) {
-                TextButton(onClick = { q.includeQuote = !q.includeQuote }) { Text(if (quoted) "移除引用" else "引用") }
-            }
-            TextButton(onClick = { draft.newLine() }) { Text("换行") }
+            InlineAction(if (s.expanded) "收起" else "${q.kind} · 核对", click = ::toggle)
         }
-        if (q.error.isNotBlank()) Text(q.error, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            color = colors.error, fontSize = 14.sp)
-        if (narrow || q.literal.isNotEmpty() || q.input.isNotBlank()) Row(Modifier.horizontalScroll(rememberScrollState())) {
-            if (narrow) TextButton(onClick = { if (draft.ready()) s.detail(q) }) { Text("提问方式 · ${q.kind}") }
-            if (q.literal.isNotEmpty()) TextButton(onClick = { if (draft.ready()) onLiteral() }) { Text("还原 ${q.literal}") }
-            if (q.input.isNotBlank()) TextButton(onClick = { if (draft.ready()) onKeep() }) { Text("保留为正文") }
+        InlineOptions(s.expanded, motion) { RequestDetails(s, q, draft, onLiteral, onKeep) }
+        if (q.answer.isNotBlank()) {
+            InlineNote("回答未完成，无法采纳。")
+            Text(q.answer, style = passageStyle(s), color = colors.primary)
         }
     }
 }
 
-// Only committed instruction text reaches Studio. The temporary Editable and its composing spans
-// belong to this one field, and never to the manuscript or to Android's saved view hierarchy.
 internal class DraftInput {
     var field: InstructionEdit? = null
-    var scopeClipped = true
     fun ready(): Boolean = field?.ready() == true
     fun newLine() { field?.newLine() }
 }
 
-@Composable internal fun InstructionField(
-    s: Studio, q: Question, draft: DraftInput, inline: Boolean, submit: () -> Unit,
-    onLiteral: () -> Unit, modifier: Modifier,
+@Composable private fun InstructionField(
+    s: Studio, q: Question, draft: DraftInput, submit: () -> Unit, onLiteral: () -> Unit,
+    modifier: Modifier, short: Boolean,
 ) {
     val colors = MaterialTheme.colorScheme
     val p = s.prefs
@@ -183,46 +265,63 @@ internal class DraftInput {
     val literal by rememberUpdatedState(onLiteral)
     val hint = when {
         q.rewrite -> "改写要求（可留空）"
-        q.parent.isNotBlank() -> "继续追问"
+        q.continuous || q.parent.isNotBlank() -> "继续追问"
         q.kind == "陪伴" -> "静静陪我"
         else -> "想问什么？"
     }
     AndroidView(factory = { context ->
         InstructionEdit(context).apply {
             draft.field = this
+            fun active() = draft.field === this && s.question === q && s.inlineVisible && !s.connecting &&
+                !q.running && !q.complete && !q.stale
             setText(q.input)
             setSelection(length())
-            onSubmit = { if (s.question === q && s.expanded != inline) send() }
+            onSubmit = { if (active()) send() }
             onRestore = {
-                if (q.literal.isEmpty() || s.question !== q || s.expanded == inline) false
-                else { literal(); true }
+                if (!active() || q.literal.isEmpty()) false else { literal(); true }
             }
+            compositionChanged = { composing ->
+                if (active()) {
+                    s.preedit(q, composing)
+                    if (!isFocused || !hasWindowFocus()) s.pauseChat(q)
+                }
+            }
+            lostFocus = { if (active()) s.pauseChat(q) }
             changed = { value ->
-                if (s.question === q && s.expanded != inline && !q.running && !q.complete && !q.stale) {
+                if (active() && q.input != value) {
                     s.changeInput(q, value)
                     if (q.input != value) replaceDraft(q.input)
+                    if (!isFocused || !hasWindowFocus()) s.pauseChat(q)
                 }
             }
-            if (inline || p.connected && q.error.isEmpty()) post {
-                if (draft.field === this && isAttachedToWindow && s.question === q && s.expanded != inline && requestFocus()) {
-                    windowInsetsController?.show(WindowInsets.Type.ime())
-                }
+            if (q.error.isBlank()) post {
+                if (active() && isAttachedToWindow && requestFocus()) windowInsetsController?.show(WindowInsets.Type.ime())
             }
         }
     }, modifier = modifier.heightIn(min = 48.dp).testTag("instruction"), onReset = null, onRelease = { field ->
-        if (draft.field === field) draft.field = null
+        if (draft.field === field) {
+            draft.field = null
+            if (s.question === q && !q.running && !q.complete) {
+                s.preedit(q, false)
+                s.pauseChat(q)
+            }
+        }
         field.onSubmit = {}; field.onRestore = { false }; field.changed = {}
+        field.compositionChanged = {}; field.lostFocus = {}
     }, update = { field ->
-        field.appearance(hint, colors.primary.toArgb(), colors.onSurfaceVariant.toArgb(),
-            p.size, p.serif, if (inline) 3 else 5)
+        field.appearance(hint, colors.primary.toArgb(), colors.onSurfaceVariant.toArgb(), p.size, p.serif, if (short) 1 else 3)
+        field.syncFromStudio(q.input)
     })
 }
 
+// Composing spans and provisional text never enter the manuscript, saved view state or send timer.
 @SuppressLint("AppCompatCustomView")
 internal class InstructionEdit(context: Context) : EditText(context) {
     var onSubmit: () -> Unit = {}
     var onRestore: () -> Boolean = { false }
     var changed: (String) -> Unit = {}
+    var compositionChanged: (Boolean) -> Unit = {}
+    var lostFocus: () -> Unit = {}
     private var replacing = false
     private var preedit = false
     private var committedAt = -1000L
@@ -240,6 +339,12 @@ internal class InstructionEdit(context: Context) : EditText(context) {
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
         imeOptions = EditorInfo.IME_ACTION_SEND or EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         doAfterTextChanged { if (!replacing) syncDraft() }
+        setOnFocusChangeListener { _, focused -> if (!focused) lostFocus() }
+    }
+
+    override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+        super.onWindowFocusChanged(hasWindowFocus)
+        if (!hasWindowFocus) lostFocus()
     }
 
     fun appearance(label: String, ink: Int, muted: Int, sp: Float, serif: Boolean, lines: Int) {
@@ -258,6 +363,10 @@ internal class InstructionEdit(context: Context) : EditText(context) {
         if (maxLines != lines) maxLines = lines
     }
 
+    fun syncFromStudio(value: String) {
+        if (!replacing && !composing && !preedit && !value.contentEquals(editableText)) replaceDraft(value)
+    }
+
     fun replaceDraft(value: String) {
         replacing = true
         try { editableText.replace(0, length(), value); setSelection(length()) }
@@ -265,13 +374,16 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     }
 
     private fun syncDraft() {
-        if (composing) { preedit = true; return }
-        if (preedit) { preedit = false; committedAt = SystemClock.uptimeMillis() }
-        changed(editableText.toString())
+        val active = composing
+        if (active != preedit) {
+            preedit = active
+            if (!active) committedAt = SystemClock.uptimeMillis()
+            compositionChanged(active)
+        }
+        if (!active) changed(editableText.toString())
     }
 
     fun ready(): Boolean = !composing && !preedit && isAttachedToWindow
-
     private fun safeKey() = ready() && SystemClock.uptimeMillis() - committedAt >= 150L
     private fun enter(): Boolean { if (safeKey()) onSubmit(); return true }
     private fun restore() = length() == 0 && safeKey() && onRestore()
@@ -301,20 +413,19 @@ internal class InstructionEdit(context: Context) : EditText(context) {
         val native = super.onCreateInputConnection(outAttrs) ?: return null
         outAttrs.imeOptions = outAttrs.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION.inv()
         return object : InputConnectionWrapper(native, false) {
-            // Some IMEs replace the buffer before applying composing spans. Defer the watcher
-            // until the whole operation is finished, including pure span changes.
+            // Wait for the IME to finish applying both the text and the composing spans.
             private fun updateText(edit: () -> Boolean): Boolean {
-                if (composing) preedit = true
                 replacing = true
                 return try { edit() } finally { replacing = false; syncDraft() }
             }
-
             override fun setComposingText(text: CharSequence, newCursorPosition: Int): Boolean =
                 updateText { super.setComposingText(text, newCursorPosition) }
-
             override fun setComposingText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
                 updateText { super.setComposingText(text, newCursorPosition, textAttribute) }
-
+            override fun setComposingRegion(start: Int, end: Int): Boolean =
+                updateText { super.setComposingRegion(start, end) }
+            override fun setComposingRegion(start: Int, end: Int, textAttribute: TextAttribute?): Boolean =
+                updateText { super.setComposingRegion(start, end, textAttribute) }
             override fun finishComposingText(): Boolean {
                 if (!composing && !preedit) return super.finishComposingText()
                 return updateText { super.finishComposingText() }
@@ -322,134 +433,85 @@ internal class InstructionEdit(context: Context) : EditText(context) {
             override fun performEditorAction(editorAction: Int): Boolean =
                 if (editorAction == EditorInfo.IME_ACTION_SEND || editorAction == EditorInfo.IME_ACTION_DONE) enter()
                 else super.performEditorAction(editorAction)
-
             override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean =
                 if (text.toString() == "\n") enter() else updateText { super.commitText(text, newCursorPosition) }
-
             override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
                 if (text.toString() == "\n") enter() else updateText { super.commitText(text, newCursorPosition, textAttribute) }
-
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
-                beforeLength > 0 && afterLength == 0 && restore() || super.deleteSurroundingText(beforeLength, afterLength)
-
+                beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingText(beforeLength, afterLength) }
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
-                beforeLength > 0 && afterLength == 0 && restore() || super.deleteSurroundingTextInCodePoints(beforeLength, afterLength)
+                beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingTextInCodePoints(beforeLength, afterLength) }
         }
     }
 }
 
-private class InkPreview(source: String) {
-    val text: String
-    val abridged: Boolean
-    val stops: List<Int>
-
-    init {
-        // Do not split a surrogate pair, an emoji sequence or a base character and its accents.
-        val chars = BreakIterator.getCharacterInstance().apply { setText(source) }
-        val ends = mutableListOf<Int>()
-        var offset = 0
-        var count = 0
-        while (offset < source.length && count < 80) {
-            val start = offset
-            offset = chars.next()
-            if (offset == BreakIterator.DONE) { offset = source.length; break }
-            count++
-            if (count % 2 == 0 || source[start] in "。，、！？…；：”’」』）》,.!?:;") {
-                if (count % 2 != 0 && ends.isNotEmpty()) ends.removeAt(ends.lastIndex)
-                ends += offset
-            }
-        }
-        abridged = offset < source.length
-        text = if (abridged) source.substring(0, offset) + "…" else source
-        if (ends.lastOrNull() != text.length) ends += text.length
-        stops = ends
-    }
-}
-
-@Composable private fun Replies(s: Studio, q: Question, body: TextStyle, motion: Boolean, onAdopt: () -> Unit) {
-    val options = q.options
-    val previews = remember(options, q.answer) { options.ifEmpty { listOf(q.answer) }.map(::InkPreview) }
-    val pick = q.pick.coerceIn(previews.indices)
-    val adopt by rememberUpdatedState(onAdopt)
-    fun act(index: Int, action: String) {
-        if (s.question !== q || !s.inlineVisible || s.expanded || s.blocked || q.stale || !q.complete || q.running) return
-        val selected = q.pick == index
-        q.pick = index
-        when (action) {
-            "open" -> if (selected || previews.size == 1) s.detail(q)
-            "adopt" -> if (previews[index].abridged) s.detail(q) else if (q.chosen.isNotBlank()) adopt()
-            "again" -> s.again(q)
-            "skip" -> s.skip(q)
-            "follow" -> s.follow(q)
-            "detail" -> s.detail(q)
-        }
-    }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).semantics { liveRegion = LiveRegionMode.Polite }) {
-        previews.forEachIndexed { index, preview ->
-            InkLine(preview, index, previews.size, index == pick, body, motion) { act(index, it) }
-        }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            TextButton(onClick = { act(pick, "adopt") }, modifier = Modifier.testTag("inline-adopt")) {
-                Text(when {
-                    previews[pick].abridged -> "查看全文"
-                    q.rewrite -> "替换原句"
-                    else -> "采纳"
-                })
-            }
-            TextButton(onClick = { act(pick, "again") }) { Text("换一句") }
-            TextButton(onClick = { act(pick, "skip") }) { Text("略过") }
-            TextButton(onClick = { act(pick, "follow") }) { Text("追问") }
-            if (!previews[pick].abridged) TextButton(onClick = { act(pick, "detail") }) { Text("详情") }
-        }
-        if (q.error.isNotBlank()) Text(q.error, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-            color = MaterialTheme.colorScheme.error, fontSize = 14.sp)
-    }
-}
-
-@Composable private fun InkLine(
-    preview: InkPreview, index: Int, count: Int, chosen: Boolean, body: TextStyle, motion: Boolean,
-    act: (String) -> Unit,
+@Composable private fun Replies(
+    s: Studio, q: Question, body: TextStyle, motion: Boolean, closing: Boolean, onAdopt: () -> Unit, close: (Boolean) -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val adoptLabel = if (preview.abridged) "查看全文" else "采纳"
-    val clickLabel = if (chosen) "查看详情" else "选中备选 ${index + 1}"
-    val mark = when {
-        count == 1 -> Modifier
-        chosen -> Modifier.background(colors.secondaryContainer, RoundedCornerShape(10.dp))
-        else -> Modifier
+    val options = q.options.ifEmpty { listOf(q.answer) }
+    val pick = q.pick.coerceIn(options.indices)
+    val followAllowed = s.sensing
+    fun act(index: Int, action: () -> Unit) {
+        if (closing || s.question !== q || !s.inlineVisible || s.blocked || q.stale || !q.complete || q.running) return
+        q.pick = index
+        if (q.chosen.isNotBlank()) action()
     }
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).then(mark), verticalAlignment = Alignment.CenterVertically) {
-        if (count > 1) Text(if (chosen) "✓" else (index + 1).toString(),
-            Modifier.padding(horizontal = 8.dp).clearAndSetSemantics { }, fontSize = 14.sp, color = colors.primary)
-        val gestures = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics {
-            if (count > 1) selected = chosen
-            stateDescription = (if (count > 1) "第 ${index + 1} 个备选，共 $count 个。" else "") +
-                if (preview.abridged) "仅为预览，展开后可采纳。" else "尚未写入正文。"
-            customActions = listOf(
-                CustomAccessibilityAction(adoptLabel) { act("adopt"); true },
-                CustomAccessibilityAction("换一句") { act("again"); true },
-                CustomAccessibilityAction("略过") { act("skip"); true },
-            )
-        }.combinedClickable(role = Role.Button, onClickLabel = clickLabel, onClick = { act("open") },
-            onLongClickLabel = "追问", onLongClick = { act("follow") })
-            .inkSwipes(preview, motion, act)
-        InkText(preview, body, motion, gestures.padding(vertical = 6.dp))
+    val saveLabel = if (q.rewrite) "替换原句" else "采纳"
+    Column(Modifier.fillMaxWidth()) {
+        options.forEachIndexed { index, text ->
+            key(index, text) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+                    if (options.size > 1) InlineAction(if (pick == index) "✓" else (index + 1).toString(),
+                        Modifier.semantics { selected = index == pick; contentDescription = "选中备选 ${index + 1}" },
+                        accented = pick == index) { act(index) {} }
+                    AnswerLine(text, body, motion, if (followAllowed) "继续追问" else "选中回答", saveLabel, "略过",
+                        modifier = Modifier.weight(1f).testTag("complete-answer"), enabled = !closing && !s.blocked,
+                        follow = { act(index) { if (followAllowed) s.follow(q) } },
+                        save = { act(index, onAdopt) }, discard = { act(index) { close(true) } })
+                }
+            }
+        }
+        AnswerOptions(s, q, motion) {
+            InlineAction(saveLabel, Modifier.testTag("inline-adopt"), enabled = !closing && !s.blocked, accented = true) {
+                act(pick, onAdopt)
+            }
+            InlineAction("略过") { act(pick) { close(true) } }
+            InlineAction(if (q.rewrite) "再改改" else "换一句") { act(pick) { s.again(q) } }
+            if (q.continuous) InlineAction("结束对话") { act(pick) { close(false) } }
+        }
+        if (!followAllowed) InlineNote("仅本次发送，不会带入上次回答。")
+        if (q.error.isNotBlank()) InlineNote(q.error, error = true)
     }
 }
 
-@Composable private fun Modifier.inkSwipes(key: Any, motion: Boolean, act: (String) -> Unit): Modifier {
+@Composable private fun AnswerLine(
+    text: String, body: TextStyle, motion: Boolean, tapLabel: String, saveLabel: String, discardLabel: String,
+    modifier: Modifier = Modifier, enabled: Boolean, follow: () -> Unit, save: () -> Unit, discard: () -> Unit,
+) {
+    val gestures = if (!enabled) Modifier else Modifier
+        .clickable(role = Role.Button, onClickLabel = tapLabel, onClick = follow)
+        .inkSwipes(text, motion, save, discard)
+        .semantics {
+            stateDescription = "暂未写入正文"
+            customActions = listOf(CustomAccessibilityAction(saveLabel) { save(); true },
+                CustomAccessibilityAction(discardLabel) { discard(); true })
+        }
+    Text(text, style = body, color = MaterialTheme.colorScheme.primary,
+        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).then(gestures).padding(vertical = 6.dp))
+}
+
+@Composable private fun Modifier.inkSwipes(key: Any, motion: Boolean, right: () -> Unit, left: () -> Unit): Modifier {
     val dx = remember(key) { mutableFloatStateOf(0f) }
-    val perform by rememberUpdatedState(act)
+    val save by rememberUpdatedState(right)
+    val discard by rememberUpdatedState(left)
     return pointerInput(key) {
         val swipe = 48.dp.toPx()
-        val deep = 132.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var dragging = false
             try {
                 while (true) {
-                    val event = awaitPointerEvent()
-                    val change = event.changes.singleOrNull() ?: break
+                    val change = awaitPointerEvent().changes.singleOrNull() ?: break
                     if (change.id != down.id || change.isConsumed) break
                     val delta = change.position - down.position
                     if (!dragging && delta.getDistance() >= viewConfiguration.touchSlop) {
@@ -463,9 +525,8 @@ private class InkPreview(source: String) {
                     }
                     if (!change.pressed) {
                         if (dragging) when {
-                            delta.x >= swipe -> perform("adopt")
-                            delta.x <= -deep -> perform("skip")
-                            delta.x <= -swipe -> perform("again")
+                            delta.x >= swipe -> save()
+                            delta.x <= -swipe -> discard()
                         }
                         break
                     }
@@ -474,27 +535,47 @@ private class InkPreview(source: String) {
         }
     }.graphicsLayer {
         if (motion) {
-            translationX = dx.floatValue * .66f
+            translationX = dx.floatValue * .6f
             alpha = (1f - abs(dx.floatValue) / 235.dp.toPx()).coerceIn(.3f, 1f)
         }
     }
 }
 
-@Composable private fun InkText(preview: InkPreview, body: TextStyle, motion: Boolean, modifier: Modifier) {
-    val progress = remember(preview, motion) { Animatable(if (motion) 0f else 1f) }
-    var layout by remember(preview) { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(preview, motion) {
-        if (motion) progress.animateTo(1f, tween((preview.stops.size * 48).coerceIn(120, 940), easing = LinearEasing))
+@Composable private fun StreamingAnswer(q: Question, body: TextStyle, motion: Boolean) {
+    val text = q.answer
+    if (text.isEmpty()) return
+    val ink = MaterialTheme.colorScheme.primary
+    if (!motion) {
+        Text(text, style = body, color = ink)
+        return
     }
-    // Lay out the final text once. Revealing grapheme groups never rewraps or re-announces the line.
-    Text(preview.text, style = body, color = MaterialTheme.colorScheme.primary, onTextLayout = { layout = it },
-        modifier = modifier.drawWithContent {
+    // Animate only the newly received graphemes. Earlier lines retain their positions and layout.
+    val chars = remember { BreakIterator.getCharacterInstance() }
+    val fall = remember { Animatable(0f) }
+    var previous by remember { mutableIntStateOf(0) }
+    var start by remember { mutableIntStateOf(0) }
+    var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    LaunchedEffect(text) {
+        chars.setText(text)
+        val boundary = previous.coerceAtMost(text.length)
+        start = if (chars.isBoundary(boundary)) boundary else chars.preceding(boundary).coerceAtLeast(0)
+        previous = text.length
+        fall.snapTo(0f)
+        fall.animateTo(1f, tween(130, easing = LinearOutSlowInEasing))
+    }
+    Text(text, style = body, color = ink, onTextLayout = { layout = it },
+        modifier = Modifier.padding(vertical = 6.dp).drawWithCache {
             val result = layout
-            val visible = (progress.value * preview.stops.size).toInt()
-            when {
-                result == null || visible >= preview.stops.size -> drawContent()
-                visible > 0 -> clipPath(result.getPathForRange(0, preview.stops[visible - 1])) { this@drawWithContent.drawContent() }
-                else -> Unit
+            val tail = if (result != null && result.layoutInput.text.text == text && start < text.length)
+                result.getPathForRange(start, text.length) else null
+            onDrawWithContent {
+                val progress = fall.value
+                if (tail == null || progress >= 1f) drawContent() else {
+                    clipPath(tail, ClipOp.Difference) { this@onDrawWithContent.drawContent() }
+                    translate(top = -5.dp.toPx() * (1f - progress)) {
+                        clipPath(tail) { this@onDrawWithContent.drawContent() }
+                    }
+                }
             }
         })
 }

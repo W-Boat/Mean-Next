@@ -7,9 +7,11 @@ internal data class Target(val id: String, val revision: Long, val start: Int, v
 internal data class Patch(val at: Int, val removed: Int, val inserted: String, val start: Int, val end: Int)
 
 /** Confined to the editor thread. All offsets are UTF-16 offsets, like EditText's. */
-internal class Manuscript(val id: String, initial: String, start: Int, end: Int) {
+internal class Manuscript(
+    val id: String, initial: String, start: Int, end: Int, initialInk: List<InkRange> = emptyList(),
+) {
     // Store only the inverse delta. The other side is still in the gap buffer until replay.
-    private data class Edit(val inverse: Patch, val afterStart: Int, val afterEnd: Int)
+    private data class Edit(val inverse: Patch, val ink: List<InkRange>, val afterStart: Int, val afterEnd: Int)
     private enum class Group { TYPING, BACKSPACE, DELETE, COMPOSITION }
 
     private val body = GapBuffer(initial)
@@ -19,6 +21,7 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
     private var retained = 0
     private var composing = false
     private var group: Group? = null
+    private var ranges = initialInk.normalizedInk(initial)
 
     var revision = 0L
         private set
@@ -26,6 +29,7 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
         private set
     var end = end
         private set
+    val ink: List<InkRange> get() = ranges
     val length: Int get() = body.length
     val canUndo: Boolean get() = history.isNotEmpty()
     val canRedo: Boolean get() = future.isNotEmpty()
@@ -36,6 +40,8 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
     }
 
     fun snapshot(): String = body.slice(0, length)
+
+    fun containsInk(a: Int, b: Int): Boolean = ink.intersects(minOf(a, b), maxOf(a, b))
 
     /** Clip inwards so a bounded read never includes half a supplementary character. */
     fun slice(from: Int, to: Int): String {
@@ -128,32 +134,57 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
         edit(at, removed, inserted, caret, caret, kind)
     }
 
-    private fun edit(at: Int, removed: Int, value: String, a: Int, b: Int, kind: Group?) {
+    private fun edit(
+        at: Int, removed: Int, value: String, a: Int, b: Int, kind: Group?,
+        addedInk: List<InkRange> = emptyList(), inkOnly: Boolean = false,
+    ) {
         clear(future)
         val before = if (hasCompleteUtf16) 0 else countUnpaired(at, removed)
-        val inverse = buildInverse(at, at + removed, value.length, kind)
+        // A native edit can replace just one half of an emoji. Include both halves in
+        // the provenance change and its inverse, without altering the native delta.
+        val from = if (splitsPair(at)) at - 1 else at
+        val to = if (splitsPair(at + removed)) at + removed + 1 else at + removed
+        val added = value.length + (to - from - removed)
+        val undo = buildInverse(from, to, added, kind)
+        ranges = ink.spliceInk(from, to, added, addedInk)
         body.replace(at, removed, value)
         unpaired += countUnpaired(at, value.length) - before
         revision++
         setSelection(a, b)
         // A cancelled composition or reinserted surrogate can restore the original.
-        if (inverse == null || (inverse.removed == inverse.inserted.length && body.matches(inverse.at, inverse.inserted))) {
+        if (undo == null) {
             boundary()
             return
         }
-        push(history, Edit(inverse, start, end))
+        val (inverse, originalInk) = undo
+        if (!inkOnly && inverse.removed == inverse.inserted.length && body.matches(inverse.at, inverse.inserted)) {
+            ranges = ink.spliceInk(inverse.at, inverse.at + inverse.removed, inverse.removed, originalInk)
+            boundary()
+            return
+        }
+        push(history, Edit(inverse, originalInk, start, end))
         group = kind
     }
 
-    /** An isolated command. The new selection is absolute and retains its direction. */
-    fun replace(at: Int, until: Int, value: String, selectStart: Int, selectEnd: Int): Patch? {
+    /** Selection is absolute and directional. Explicit ink is relative to [value], including for moves. */
+    fun replace(
+        at: Int, until: Int, value: String, selectStart: Int, selectEnd: Int,
+        inkOverride: List<InkRange>? = null,
+    ): Patch? {
         if (composing || !hasCompleteUtf16 || at !in 0..length || until !in at..length ||
-            splitsPair(at) || splitsPair(until) || !value.hasCompletePairs() ||
-            (until - at == value.length && body.matches(at, value))
+            splitsPair(at) || splitsPair(until) || !value.hasCompletePairs()
         ) return null
         val size = length - (until - at) + value.length
         if (selectStart !in 0..size || selectEnd !in 0..size) return null
-        edit(at, until - at, value, selectStart, selectEnd, null)
+        val same = until - at == value.length && body.matches(at, value)
+        val replacement = when {
+            inkOverride != null -> inkOverride.normalizedInk(value)
+            same -> return null
+            value.isEmpty() || !containsInk(at, until) -> emptyList()
+            else -> ink.clippedInk(at, until).formattedInk(body.slice(at, until), value, minOf(selectStart, selectEnd) - at)
+        }
+        if (same && replacement == ink.clippedInk(at, until)) return null
+        edit(at, until - at, value, selectStart, selectEnd, null, replacement, inkOnly = same)
         return Patch(at, until - at, value, start, end)
     }
 
@@ -165,7 +196,14 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
         ) return null
         composition(false)
         val caret = a + value.length
-        edit(a, b - a, value, caret, caret, null)
+        val separator = when {
+            a != b -> 0
+            value.startsWith("\r\n") -> 2
+            value.first().isBreak() -> 1
+            else -> 0
+        }
+        val adopted = if (separator < value.length) listOf(InkRange(separator, value.length)) else emptyList()
+        edit(a, b - a, value, caret, caret, null, adopted)
         return Patch(a, b - a, value, start, end)
     }
 
@@ -177,15 +215,17 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
         composition(false)
         boundary()
         if (source.isEmpty()) return null
-        val (patch, a, b) = pop(source)
+        val (patch, originalInk, a, b) = pop(source)
+        val until = patch.at + patch.removed
         if (hasCompleteUtf16 && patch.removed <= MAX_CHARS) {
-            val text = body.slice(patch.at, patch.at + patch.removed)
+            val text = body.slice(patch.at, until)
             val reverse = Patch(patch.at, patch.inserted.length, text, a, b)
-            push(destination, Edit(reverse, patch.start, patch.end))
+            push(destination, Edit(reverse, ink.clippedInk(patch.at, until), patch.start, patch.end))
         } else {
             // A transient half-pair or an oversized paste cannot become a replay destination.
             clear(destination)
         }
+        ranges = ink.spliceInk(patch.at, until, patch.inserted.length, originalInk)
         body.replace(patch.at, patch.removed, patch.inserted)
         unpaired = 0 // Every history entry starts from a complete UTF-16 state.
         revision++
@@ -209,17 +249,18 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
         retained += cost
     }
 
-    private fun buildInverse(at: Int, until: Int, added: Int, kind: Group?): Patch? {
+    private fun buildInverse(at: Int, until: Int, added: Int, kind: Group?): Pair<Patch, List<InkRange>>? {
         // For overlapping IME replacements, keep the first selection and original middle.
         // Only newly covered text on either side needs to be copied from the buffer.
         val last = history.peekLast()?.inverse
-        val prior = when {
+        val previous = when {
             // Never make an intermediate half-pair an undo destination, even outside IME composition.
-            !hasCompleteUtf16 -> if (canUndo) pop(history).inverse else return null
+            !hasCompleteUtf16 -> if (canUndo) pop(history) else return null
             kind != null && kind == group && last != null && at <= last.at + last.removed && until >= last.at &&
-                (kind == Group.COMPOSITION || last.inserted.length + (until - at) <= DELETE_CHUNK) -> pop(history).inverse
+                (kind == Group.COMPOSITION || last.inserted.length + (until - at) <= DELETE_CHUNK) -> pop(history)
             else -> null
         }
+        val prior = previous?.inverse
         val left = prior?.at ?: at
         val right = left + (prior?.removed ?: 0)
         val from = minOf(at, left)
@@ -237,7 +278,16 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
             else -> body.slice(from, left) + middle + body.slice(right, to)
         }
         val replaced = (to - from) - (until - at) + added
-        return Patch(from, replaced, old, prior?.start ?: start, prior?.end ?: end)
+        val originalInk = when {
+            previous == null -> ink.clippedInk(from, to)
+            extra == 0 -> previous.ink
+            else -> buildList<InkRange> {
+                appendInk(ink, from, left, 0)
+                appendInk(previous.ink, 0, middle.length, left - from)
+                appendInk(ink, right, to, left - from + middle.length)
+            }
+        }
+        return Patch(from, replaced, old, prior?.start ?: start, prior?.end ?: end) to originalInk
     }
 
     private companion object {

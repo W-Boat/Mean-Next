@@ -15,6 +15,7 @@ import io.github.wboat.mean.next.store.*
 import io.github.wboat.mean.next.text.Manuscript
 import io.github.wboat.mean.next.text.Patch
 import io.github.wboat.mean.next.text.Target as Passage
+import io.github.wboat.mean.next.text.InkRange
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.util.UUID
@@ -27,8 +28,13 @@ internal class Question(
     val target: Passage, val rewrite: Boolean, val quote: String = target.text,
     typed: Boolean = false, val auto: Boolean = false, val hint: String = "",
     val parent: String = "", val reversed: Boolean = false,
-    val situation: String = "",
+    val situation: String = "", val quick: Boolean = false,
+    val thread: List<String> = emptyList(), val continuous: Boolean = false,
+    val originalRewrite: Boolean = rewrite,
 ) {
+    var countdown by mutableIntStateOf(0)
+    var preediting = false
+    var countdownJob: Job? = null
     var typed by mutableStateOf(typed)
     var literal by mutableStateOf(if (typed) "@" else "")
     var kind by mutableStateOf(if (rewrite) "改写" else "讨论")
@@ -48,6 +54,9 @@ internal class Question(
     var stale by mutableStateOf(false)
     var worker: Job? = null
     fun stop() {
+        countdownJob?.cancel()
+        countdownJob = null
+        countdown = 0
         worker?.cancel()
         worker = null
         if (running) error = "已停止。可以修改要求再试。"
@@ -69,12 +78,22 @@ private object Writes {
     }
 }
 
-internal class Studio @JvmOverloads constructor(app: Application, private val notebook: Notebook = Notebook(app)) : AndroidViewModel(app) {
+internal fun interface ReplySource {
+    fun stream(selected: String, instruction: String, parent: String, notes: String): kotlinx.coroutines.flow.Flow<String>
+}
+
+internal class Studio @JvmOverloads constructor(app: Application, private val notebook: Notebook = Notebook(app),
+    private val replies: ReplySource? = null) : AndroidViewModel(app) {
     private val client by lazy { WriterClient() }
     var route by mutableStateOf(Route.PAPER)
         private set
     var prefs by mutableStateOf(Preferences())
         private set
+    var connecting by mutableStateOf(false)
+        private set
+    var marks by mutableStateOf(emptyList<InkRange>())
+        private set
+    var toolsOpen by mutableStateOf(false)
     var book by mutableStateOf<Manuscript?>(null)
         private set
     var heads by mutableStateOf<List<Head>>(emptyList())
@@ -217,7 +236,9 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         savedViewport = viewport
         pendingProtection = null
         book = if (draft == null) Manuscript(UUID.randomUUID().toString(), "", 0, 0)
-            else Manuscript(draft.id, draft.text, draft.start, draft.end)
+            else Manuscript(draft.id, draft.text, draft.start, draft.end, draft.ink)
+        marks = book!!.ink
+        toolsOpen = false
         composing = false
         savedRevision = 0
         changedAt = draft?.updated ?: 0L
@@ -234,6 +255,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         val m = book ?: return
         if (a != m.start || b != m.end) {
             cancelPause()
+            question?.let(::pauseChat)
             if (question?.auto == true && !expanded) dismissQuestion()
         }
         m.select(a, b)
@@ -265,6 +287,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     }
 
     private fun dirty(m: Manuscript) {
+        marks = m.ink
         if (m.revision != lastHand) { authoredStart = Int.MAX_VALUE; authoredEnd = -1; lastHand = -1L }
         canUndo = m.canUndo
         canRedo = m.canRedo
@@ -278,13 +301,13 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             it.stop()
             inlineVisible = false
             expanded = false
-            if (it.auto || it.typed || it.literal.isNotEmpty()) dismissQuestion()
+            if (it.auto || it.typed || it.literal.isNotEmpty() || it.continuous) dismissQuestion()
         }
         schedule()
     }
 
     private fun snapshot(m: Manuscript) = Draft(m.id, m.snapshot(), m.start, m.end, changedAt,
-        viewport.first.coerceIn(0, m.length), viewport.second)
+        viewport.first.coerceIn(0, m.length), viewport.second, m.ink)
 
     private fun schedule() {
         timer?.cancel()
@@ -451,7 +474,16 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         cancelPause()
         flush()
         question?.stop()
-        route = if (connection) Route.CONNECTION else Route.SETTINGS
+        if (connection && question != null && route == Route.PAPER) {
+            connecting = true
+            inlineVisible = true
+            expanded = false
+        } else route = Route.SETTINGS
+        message = ""
+    }
+
+    fun closeConnection() {
+        connecting = false
         message = ""
     }
 
@@ -467,12 +499,24 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             seenRevision = -1
         }
         prefs = safe
+        connecting = false
         presence = foreground && !privatePaper && (safe.mode == 2 || quiet)
         returnFromSettings()
     }
 
     private fun returnFromSettings() {
         route = if (route == Route.SETTINGS) Route.LIBRARY else Route.PAPER
+    }
+
+    fun saveToolbar(value: String) {
+        if (value.length > 64_000 || blocked) { message = "快捷栏暂时未保存，请稍后重试。"; return }
+        val next = prefs.copy(toolbar = value)
+        prefs = next
+        val write = Writes.submit { notebook.setPreferences(next) }
+        viewModelScope.launch {
+            try { write.await() } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { message = "快捷栏未能保存，请检查存储空间。" }
+        }
     }
 
     fun back() {
@@ -501,6 +545,17 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         return m.redo()?.also { dirty(m); message = "" }
     }
 
+    fun replace(at: Int, until: Int, value: String, selectStart: Int, selectEnd: Int,
+                inkOverride: List<InkRange>? = null): Patch? {
+        val m = book ?: return null
+        if (blocked || composing || inlineVisible || route != Route.PAPER) return null
+        val before = if (at == 0 && until == m.length && until > 0) snapshot(m) else null
+        return m.replace(at, until, value, selectStart, selectEnd, inkOverride)?.also {
+            if (before != null && pendingProtection == null) pendingProtection = before
+            dirty(m)
+        }
+    }
+
     fun insertSymbol(symbol: String): Patch? {
         if (blocked || composing) return null
         val m = book ?: return null
@@ -515,7 +570,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     fun keep(q: Question, literal: Boolean): Patch? {
         val m = book ?: return null
         if (composing || blocked || q !== question || m.id != q.target.id || m.revision != q.target.revision) return null
-        val text = if (literal) q.literal + q.input else q.input
+        val text = if (literal) q.literal + (if (q.quick && q.input == "请直接回应这句话。") "" else q.input) else q.input
         if (text.isEmpty()) return null
         val at = q.target.end
         return m.replace(at, at, text, at + text.length, at + text.length)?.also { dismissQuestion(); dirty(m) }
@@ -614,6 +669,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         foreground = active
         if (!active) {
             cancelPause()
+            question?.let(::pauseChat)
             if (question?.auto == true) dismissQuestion() else question?.stop()
         } else presence = (prefs.mode == 2 || quiet) && !privatePaper && !composing
     }
@@ -627,13 +683,14 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
 
     fun moved() {
         cancelPause()
+        question?.let(::pauseChat)
         if (question?.auto == true && !expanded) dismissQuestion()
     }
 
     private fun handTail(m: Manuscript): String {
         if (!sensing || m.revision != lastHand || m.end != authoredEnd || authoredStart !in 0 until m.end) return ""
         val line = m.nearby(401)
-        if (line.length > 400 || line.length > authoredEnd - authoredStart) return ""
+        if (line.length > 400 || line.length > authoredEnd - authoredStart || m.containsInk(m.end - line.length, m.end)) return ""
         return line
     }
 
@@ -685,29 +742,46 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         prefs.automatic && prefs.connected && route == Route.PAPER && inlineVisible && !q.stale &&
         q.target.revision == book?.revision && q.target.id == book?.id && q.target.end == book?.length
 
-    fun ask(rewrite: Boolean, typed: Boolean = false, inline: Boolean = false) {
+    fun ask(rewrite: Boolean, typed: Boolean = false, inline: Boolean = false, quick: Boolean = false) {
         val m = book ?: return
         if (blocked || composing) { message = "请先完成当前输入。"; return }
         if (!m.hasCompleteUtf16) { message = "请先完成当前输入。"; return }
         if (kotlin.math.abs(m.end - m.start) > 16384) { message = "选文过长，请缩短至 16,384 字符以内。"; return }
         val target = m.target()
         if (rewrite && target.text.isBlank()) { message = "先选中要改写的句子。"; return }
-        val near = if (typed && target.text.isEmpty() && sensing) m.nearby().let { line ->
-            lastSentence(line).ifEmpty { line }
+        val near = if ((typed || quick) && target.text.isEmpty() && sensing) m.nearby(401).let { line ->
+            val recent = line.trimEnd()
+            val sentence = lastSentence(recent).ifEmpty {
+                recent.substring(recent.indexOfLast { it in "。！？!?" } + 1).trim()
+            }
+            sentence.takeIf { it.length <= 400 && (line.length < 401 || sentence.length < recent.length) }.orEmpty()
         } else ""
         val q = Question(target, rewrite, target.text.ifEmpty { near }, typed = typed,
-            reversed = m.start > m.end, situation = handTail(m))
+            reversed = m.start > m.end, situation = handTail(m), quick = quick)
         m.boundary()
         cancelPause()
         dismissQuestion()
         question = q
-        expanded = !inline && !typed
-        inlineVisible = !expanded
+        expanded = !inline && !typed && !quick
+        inlineVisible = true
         message = ""
+        if (quick) {
+            q.literal = "#"
+            q.input = "请直接回应这句话。"
+            when {
+                !sensing -> { q.error = "当前仅支持手动确认。请核对选文与提问。"; detail(q) }
+                q.quote.isBlank() -> { q.error = "请选中一段文字，或在要问的句子末尾输入 #。"; detail(q) }
+                !prefs.connected -> { q.error = if (prefs.offline) "当前完全离线。" else "请先连接模型，回来后确认发送。"; detail(q) }
+                foreground -> generate(q, false)
+                else -> detail(q)
+            }
+        }
     }
 
     fun changeInput(q: Question, text: String) {
-        if (q !== question || q.running || q.complete) return
+        if (q !== question || q.running || q.complete || q.stale || connecting) return
+        if (q.input == text) return
+        pauseChat(q)
         if (q.typed && q.input.isEmpty() && text.length == 1) {
             val alias = when (text) {
                 "@" -> "仿写"; "!" -> "反驳"; "+" -> "续写"; "?" -> "查证"; "/" -> "执行"; "~" -> "陪伴"; else -> null
@@ -723,26 +797,105 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         if (text.length > 4096) { q.error = "要求最多 4096 个字符。"; return }
         q.input = text
         q.error = ""
+        scheduleChat(q)
+    }
+
+    fun preedit(q: Question, active: Boolean) {
+        if (q !== question || q.preediting == active) return
+        q.preediting = active
+        if (active) pauseChat(q) else scheduleChat(q)
+    }
+
+    fun pauseChat(q: Question) {
+        q.countdownJob?.cancel()
+        q.countdownJob = null
+        q.countdown = 0
+    }
+
+    private fun chatAllowed(q: Question): Boolean = q === question && q.continuous && q.thread.isNotEmpty() &&
+        foreground && route == Route.PAPER && inlineVisible && !expanded && !connecting && !composing && !q.preediting &&
+        !blocked && !q.running && !q.complete && !q.stale && q.input.isNotBlank() && q.error.isEmpty() &&
+        sensing && prefs.connected && q.target.id == book?.id && q.target.revision == book?.revision
+
+    private fun scheduleChat(q: Question) {
+        pauseChat(q)
+        if (!chatAllowed(q)) return
+        val value = q.input
+        val task = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                for (second in prefs.chatDelay downTo 1) {
+                    q.countdown = second
+                    delay(1000)
+                    if (!chatAllowed(q) || value != q.input) return@launch
+                }
+                q.countdownJob = null
+                q.countdown = 0
+                generate(q, false)
+            } finally {
+                if (q.countdownJob === coroutineContext[Job]) { q.countdownJob = null; q.countdown = 0 }
+            }
+        }
+        q.countdownJob = task
+        task.start()
     }
 
     fun detail(q: Question) {
         if (question !== q) return
+        pauseChat(q)
         expanded = true
-        inlineVisible = false
+        inlineVisible = true
         if (q.auto && !q.complete && !q.running && q.input.isBlank()) q.input = when (q.kind) {
             "续写" -> "接一句短的。"; "陪伴" -> "静静陪我"; else -> "换你问我一个问题。"
         }
     }
+    fun collapse(q: Question) {
+        if (q !== question) return
+        pauseChat(q)
+        expanded = false
+        inlineVisible = true
+    }
     fun reopen() { question?.let(::detail) }
     fun follow(q: Question) {
-        if (q !== question || !q.complete || q.stale) return
-        if (privatePaper || prefs.mode == 0) { message = "本次仅发送你选择的原文与要求，请另起新问。"; return }
-        question = Question(q.target, false, quote = "", parent = q.chosen, situation = q.situation)
-        reopen()
+        if (blocked || q !== question || !q.complete || q.running || q.stale || q.chosen.isBlank()) return
+        if (!sensing) { message = "当前只允许单次提问，未开启连聊。"; return }
+        continueWith(q, q.thread + q.chosen, q.chosen, "")
+    }
+
+    private fun continueWith(q: Question, turns: List<String>, parent: String, input: String,
+                             target: Passage = q.target, retainCurrent: Boolean = false,
+                             keepRewrite: Boolean = q.originalRewrite && target === q.target) {
+        if (turns.size > 32 || turns.sumOf { it.length } > 262144) {
+            message = "暂留内容已满，请先保留或移除一段。"; return
+        }
+        q.stop()
+        val next = Question(target, false, quote = "", parent = parent, continuous = turns.isNotEmpty(),
+            thread = turns, originalRewrite = keepRewrite, reversed = q.reversed)
+        next.input = input
+        if (retainCurrent && q.complete) {
+            next.answer = q.answer; next.options = q.options; next.pick = q.pick; next.complete = true
+        }
+        question = next
+        inlineVisible = true
+        expanded = false
+    }
+
+    fun resumeTurn(q: Question, index: Int) {
+        if (q !== question || blocked || index !in q.thread.indices || !sensing || q.running) return
+        val turns = if (q.complete) q.thread + q.chosen else q.thread
+        continueWith(q, turns, q.thread[index], if (q.complete) "" else q.input)
+    }
+
+    fun discardTurn(q: Question, index: Int) {
+        if (q !== question || blocked || index !in q.thread.indices || q.running) return
+        val turns = q.thread.filterIndexed { i, _ -> i != index }
+        if (turns.isEmpty() && !q.complete && q.input.isEmpty()) { dismissQuestion(); return }
+        continueWith(q, turns, turns.lastOrNull().orEmpty(), q.input, retainCurrent = true,
+            keepRewrite = q.originalRewrite && index != 0)
     }
     fun again(q: Question) {
         if (q !== question || q.running || q.stale) return
-        val next = Question(q.target, q.rewrite, q.quote, parent = q.parent, reversed = q.reversed, situation = q.situation)
+        val next = Question(q.target, q.rewrite, q.quote, parent = q.parent, reversed = q.reversed, situation = q.situation,
+            thread = q.thread, continuous = q.continuous, originalRewrite = q.originalRewrite)
         next.kind = q.kind; next.style = q.style; next.includeQuote = q.includeQuote
         next.input = q.input.ifBlank { "换一种表达。" }
         question = next
@@ -751,11 +904,13 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     fun stop(q: Question) { if (q === question) { q.stop(); detail(q) } }
     fun skip(q: Question) {
         if (q !== question) return
-        if (q.auto) feedback(q, "dismiss") else dismissQuestion()
+        if (q.thread.isNotEmpty()) continueWith(q, q.thread, q.thread.last(), "")
+        else if (q.auto) feedback(q, "dismiss") else dismissQuestion()
     }
     fun dismissQuestion() {
         question?.stop()
         question = null
+        connecting = false
         expanded = false
         inlineVisible = false
     }
@@ -764,7 +919,8 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
 
     private fun generate(q: Question, automatic: Boolean) {
         val p = prefs
-        if (blocked || composing || q !== question || q.stale || q.running || q.complete || !(expanded || inlineVisible) || route != Route.PAPER) return
+        if (blocked || composing || q.preediting || connecting || q !== question || q.stale || q.running || q.complete || !inlineVisible || route != Route.PAPER) return
+        pauseChat(q)
         if (automatic && !validAuto(q)) return
         if (!automatic && q.kind == "陪伴" && (q.input.isBlank() || q.input.trim() == "静静陪我")) {
             if (!quiet) toggleQuiet() else dismissQuestion()
@@ -784,12 +940,13 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
                 else -> { q.error = "请先写下想问的内容。"; return }
             }
         }
-        val notes = if (automatic) "" else guidance
+        val notes = if (automatic || q.continuous || q.quick) "" else guidance
         if (!automatic) learn(q, "wake")
         val parent = if (privatePaper || p.mode == 0) "" else q.parent
         val variant = if (q.style == "短答" && Regex("(三个|三种|3个|3种|几个|多个).{0,12}(回答|备选|版本|说法|选项|开头|结尾)").containsMatchIn(instruction)) "备选" else q.style
         q.style = variant
-        if (!expanded || automatic) { expanded = false; inlineVisible = true }
+        expanded = false
+        inlineVisible = true
         q.options = emptyList(); q.pick = 0
         q.running = true
         q.complete = false
@@ -799,8 +956,10 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             val collected = StringBuilder()
             var last = 0L
             try {
-                client.stream(p.endpoint, p.model, p.apiKey, selected, instruction, q.rewrite, q.kind,
-                    variant, parent, notes, automatic).collect { delta ->
+                val stream = replies?.stream(selected, instruction, parent, notes)
+                    ?: client.stream(p.endpoint, p.model, p.apiKey, selected, instruction, q.rewrite, q.kind,
+                        variant, parent, notes, automatic)
+                stream.collect { delta ->
                     ensureActive()
                     collected.append(delta)
                     val now = SystemClock.uptimeMillis()
@@ -825,27 +984,33 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         task.start()
     }
 
-    fun protectAndAdopt(q: Question, apply: (Patch) -> Unit) {
+    fun protectAndAdopt(q: Question, turn: Int = -1, apply: (Patch) -> Unit) {
         val m = book ?: return
-        if (blocked || composing || q !== question || q.stale || q.running || !q.complete) return
+        if (blocked || composing || q.preediting || q !== question || q.stale || q.running || !inlineVisible) return
+        if (turn == -1 && !q.complete || turn != -1 && turn !in q.thread.indices) return
+        pauseChat(q)
         val before = snapshot(m)
         val candidate = q.pick
         work("无法保存恢复点，仍保留原文和建议。") {
             Writes.submit { notebook.protect(before, "采用建议前") }.await()
             if (m !== book || m.revision != q.target.revision || !foreground || q.pick != candidate) return@work
-            adopt(q, protected = true)?.let(apply)
+            adopt(q, protected = true, turn = turn)?.let(apply)
         }
     }
 
-    fun adopt(q: Question, protected: Boolean = false): Patch? {
+    fun adopt(q: Question, protected: Boolean = false, turn: Int = -1): Patch? {
         val m = book ?: return null
-        if (blocked && !protected || composing || q !== question || q.stale || !q.complete || q.running || !(expanded || inlineVisible) || route != Route.PAPER) return null
+        if (blocked && !protected || composing || q !== question || q.stale || q.running || !inlineVisible || route != Route.PAPER) return null
+        if (turn == -1 && !q.complete || turn != -1 && turn !in q.thread.indices) return null
         val t = q.target
-        val target = if (q.rewrite) t else t.copy(start = t.end, text = "")
+        val rewrite = if (turn < 0) q.rewrite else turn == 0 && q.originalRewrite
+        val target = if (rewrite) t else t.copy(start = t.end, text = "")
         if (m.revision != t.revision || m.id != t.id) return null
-        val value = if (!q.rewrite && (t.text.isNotEmpty() || (q.literal.isNotEmpty() || q.auto) && t.end > 0 && m.slice(t.end - 1, t.end) != "\n")) "\n" + q.chosen else q.chosen
+        val content = if (turn < 0) q.chosen else q.thread[turn]
+        if (content.isBlank()) return null
+        val value = if (!rewrite && t.end > 0 && m.slice(t.end - 1, t.end) != "\n") "\n$content" else content
         val before = m.start to m.end
-        if (q.rewrite && m.revision == t.revision && m.id == t.id) {
+        if (rewrite && m.revision == t.revision && m.id == t.id) {
             if (q.reversed) m.select(t.end, t.start) else m.select(t.start, t.end)
         }
         val patch = m.adopt(target, value)
@@ -857,7 +1022,49 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         learn(q, "accept")
         dismissQuestion()
         dirty(m)
+        if (turn >= 0) {
+            val remaining = q.thread.filterIndexed { i, _ -> i != turn }
+            if (remaining.isNotEmpty() || q.complete || q.input.isNotEmpty()) {
+                continueWith(q, remaining, remaining.lastOrNull().orEmpty(), q.input, m.target(), true)
+            }
+        }
         return patch
+    }
+
+    fun batchPrivate(ids: List<String>) {
+        if (route != Route.LIBRARY || ids.isEmpty()) return
+        if (privacyUnknown) { message = "无法读取私密记录，已取消批量更改。"; return }
+        val selected = ids.toSet()
+        if (!heads.mapTo(hashSetOf()) { it.id }.containsAll(selected)) return
+        val next = privateIds + selected
+        work("未能保存本次私密设置。") {
+            Writes.submit { notebook.setPrivatePapers(next) }.await()
+            privateIds = next
+            if (privatePaper) { dismissQuestion(); cancelPause() }
+            message = "已将 ${selected.size} 篇文稿设为私密。"
+        }
+    }
+
+    fun exportBatch(ids: List<String>, destination: Uri?, markdown: Boolean) {
+        if (destination == null || ids.isEmpty()) return
+        if (route != Route.LIBRARY || destination.scheme != "content" || destination.authority.isNullOrEmpty() ||
+            ids.distinct().size != ids.size || !heads.mapTo(hashSetOf()) { it.id }.containsAll(ids)) {
+            message = "导出选择已失效，请重新选择。"; return
+        }
+        val order = ids.toList()
+        work("导出未完成，请忽略未写完的文件。原文仍在本机。") {
+            withContext(Dispatchers.IO) {
+                val stream = getApplication<Application>().contentResolver.openOutputStream(destination, "wt")
+                requireNotNull(stream).bufferedWriter().use { out ->
+                    order.forEachIndexed { i, id ->
+                        val draft = Writes.submit { notebook.load(id) }.await()
+                        if (i > 0) out.write(if (markdown) "\n\n---\n\n" else "\n\n\n")
+                        out.write(draft.text)
+                    }
+                }
+            }
+            message = "已按列表顺序导出 ${order.size} 篇。"
+        }
     }
 
     fun stageExport(): Boolean {

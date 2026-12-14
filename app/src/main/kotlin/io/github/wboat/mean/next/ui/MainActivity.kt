@@ -64,6 +64,10 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable internal fun App(s: Studio) {
+    Feedback(s.prefs.motion) { StudioContent(s) }
+}
+
+@Composable private fun StudioContent(s: Studio) {
     val colors = MaterialTheme.colorScheme
     val keyboard = LocalSoftwareKeyboardController.current
     val focus = LocalFocusManager.current
@@ -74,11 +78,14 @@ class MainActivity : ComponentActivity() {
     }
     var confirmLeave by remember { mutableStateOf(false) }
     val activity = androidx.activity.compose.LocalActivity.current
-    BackHandler(s.blocked || s.route != Route.PAPER || s.expanded || s.inlineVisible || s.saving == SaveState.FAILED) {
+    BackHandler(s.blocked || s.route != Route.PAPER || s.connecting || s.expanded || s.inlineVisible ||
+        s.question != null || s.saving == SaveState.FAILED) {
         when {
             s.blocked -> Unit
-            s.route == Route.PAPER && s.inlineVisible -> { s.dismissQuestion(); leave() }
-            s.route == Route.PAPER && !s.expanded && s.saving == SaveState.FAILED -> confirmLeave = true
+            s.route == Route.PAPER && s.connecting -> s.closeConnection()
+            s.route == Route.PAPER && s.expanded -> s.question?.let(s::collapse)
+            s.route == Route.PAPER && (s.inlineVisible || s.question != null) -> s.dismissQuestion()
+            s.route == Route.PAPER && s.saving == SaveState.FAILED -> confirmLeave = true
             else -> leave()
         }
     }
@@ -88,7 +95,13 @@ class MainActivity : ComponentActivity() {
         dismissButton = { TextButton(onClick = { confirmLeave = false; activity?.finish() }) { Text("仍然退出") } })
     Surface(Modifier.fillMaxSize(), color = colors.surface) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
-            Column(Modifier.widthIn(max = 720.dp).fillMaxSize()) {
+            val route = s.route
+            val depth = when (route) {
+                Route.PAPER -> 0
+                Route.LIBRARY, Route.PARTNER -> 1
+                Route.SETTINGS, Route.CONNECTION -> 2
+            }
+            Column(Modifier.widthIn(max = 720.dp).fillMaxSize().pageMotion(route, depth)) {
                 if (s.message.isNotBlank()) Row(Modifier.fillMaxWidth().background(colors.surfaceVariant)
                     .padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text(s.message, Modifier.weight(1f), fontSize = 14.sp)
@@ -97,10 +110,13 @@ class MainActivity : ComponentActivity() {
                 val m = s.book
                 if (m == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        if (s.blocked) CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
-                        else Button(onClick = s::restore) { Text("重新读取文稿") }
+                        when {
+                            !s.blocked -> Button(onClick = s::restore) { Text("重新读取文稿") }
+                            LocalMotion.current -> CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
+                            else -> Text("正在读取文稿", color = colors.onSurfaceVariant)
+                        }
                     }
-                } else when (s.route) {
+                } else when (route) {
                     Route.PAPER -> key(m.id) { Writing(s, m) }
                     Route.LIBRARY -> Library(s, ::leave)
                     Route.SETTINGS, Route.CONNECTION, Route.PARTNER -> Settings(s.prefs, s.route == Route.CONNECTION, s.blocked,

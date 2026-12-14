@@ -29,6 +29,68 @@ internal class WakeContext {
         return isProse(text, at)
     }
 
+    /** A space, a fresh sheet or a word boundary in the middle of prose is not enough. */
+    fun canAsk(text: CharSequence, start: Int, end: Int): Boolean {
+        if (start !in 0..text.length || end !in 0..text.length) return false
+        val from = minOf(start, end)
+        val to = maxOf(start, end)
+        if (from > 0 && text[from - 1] == '\\') return false
+        if (from != to) {
+            if ((from until to).none { text[it].isLetter() }) return false
+            // Inspect each touched line, including the token around partial selections.
+            var left = from
+            while (left < to) {
+                var right = left
+                while (right < to && text[right] != '\n') right++
+                if (!isProse(text, left) || !isProse(text, right) ||
+                    !plainRange(text, left, right)
+                ) return false
+                left = right + 1
+            }
+            return true
+        }
+        if (from == 0 || from < text.length && text[from] != '\n') return false
+        val emptyLine = text[from - 1] == '\n'
+        val limit = if (emptyLine) from - 1 else from
+        var line = limit
+        while (line > 0 && text[line - 1] != '\n') line--
+        if (line == limit || !isProse(text, limit) || !plainRange(text, line, limit)) return false
+        var last = limit - 1
+        while (last >= line && text[last] in "”’」』\"'）)") last--
+        if (last < line) return false
+        if (!emptyLine && text[last] !in "。！？.!?…") {
+            if (from != text.length || !text[last].isLetter()) return false
+            // C# and F# are language names even outside fenced blocks.
+            if (text[last] in "CcFf" && (last == line || !text[last - 1].isLetterOrDigit())) return false
+        }
+        if (text[last] == '.' && last > line && text[last - 1].isDigit()) return false
+        return (line..last).any { text[it].isLetter() }
+    }
+
+    private fun plainRange(text: CharSequence, start: Int, end: Int): Boolean {
+        var line = start
+        while (line > 0 && text[line - 1] != '\n') line--
+        var first = line
+        while (first < text.length && text[first] != '\n' && text[first].isWhitespace()) first++
+        if (first < text.length && text[first] in ">＞#＃") return false
+        if (text.regionMatches(line, "    ", 0, 4) || text.getOrNull(line) == '\t') return false
+        var left = start
+        while (left > line && !text[left - 1].isBoundary()) left--
+        var right = end
+        while (right < text.length && !text[right].isBoundary()) right++
+        for (i in left until right) {
+            val c = text[i]
+            if (c in "#＃@＠`\\{}=<>" || c == '/' && i + 1 < right && text[i + 1] in "/*" ||
+                c == ':' && text.regionMatches(i, "://", 0, 3) ||
+                c == '.' && i > left && i + 1 < right && text[i - 1].isAsciiWord() && text[i + 1].isAsciiWord() ||
+                c == ']' && text.getOrNull(i + 1) == '('
+            ) return false
+        }
+        return true
+    }
+
+    private fun Char.isBoundary() = isWhitespace() || this in "，。！？；、"
+
     /** Carry fenced blocks and unfinished dialogue across paragraphs. Inline markup is local. */
     fun isProse(text: CharSequence, at: Int): Boolean {
         if (at !in 0..text.length) return false

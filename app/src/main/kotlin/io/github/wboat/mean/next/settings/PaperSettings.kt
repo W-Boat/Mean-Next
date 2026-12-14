@@ -23,7 +23,7 @@ import io.github.wboat.mean.next.ui.ToggleRow
 
 private val sizes = listOf(16f, 18f, 20f, 22f)
 private val spacings = listOf(1.5f, 1.75f, 2f)
-private const val sample = "雨停了，檐下还在滴水。隔着半扇窗，我听见巷口有人收伞。\n我把窗推开了一些。"
+private const val sample = "雨停了，檐下还在滴水。隔着半扇窗，我听见巷口有人收伞。\n我把窗推开了**一些**。"
 
 @Composable
 internal fun PaperPage(form: SettingsForm, enabled: Boolean) {
@@ -53,6 +53,7 @@ internal fun PaperPage(form: SettingsForm, enabled: Boolean) {
                     p.size, p.spacing, false, false, p.serif,
                 )
                 view.paragraphGap(p.gap)
+                view.renderStyle(p.markdown, emptyList(), colors.primary.toArgb(), colors.onSurfaceVariant.toArgb())
             },
         )
     }
@@ -63,6 +64,9 @@ internal fun PaperPage(form: SettingsForm, enabled: Boolean) {
     }
     Options("段间距", listOf(0, 8), p.gap, enabled, { "$it dp" }) { form.update(p.copy(gap = it)) }
     ToggleRow("宋体", p.serif, enabled = enabled) { form.update(p.copy(serif = it)) }
+    ToggleRow("Markdown 即时排版", p.markdown, "写作时显示标题、粗体等样式，原有标记保留在正文中。", enabled) {
+        form.update(p.copy(markdown = it))
+    }
     ToggleRow("深色模式", p.dark, enabled = enabled) { form.update(p.copy(dark = it)) }
     if (!p.dark) ToggleRow("暖纸", p.warm, enabled = enabled) { form.update(p.copy(warm = it)) }
 }
@@ -71,11 +75,15 @@ internal fun PaperPage(form: SettingsForm, enabled: Boolean) {
 internal fun InputPage(form: SettingsForm, enabled: Boolean) {
     val p = form.draft
     SectionTitle("符号")
-    ToggleRow("键盘快捷栏", p.strip, "在键盘上方显示成对标点和提问入口。", enabled) {
+    ToggleRow("键盘快捷栏", p.strip, "在键盘上方显示标点和编辑工具。", enabled) {
         form.update(p.copy(strip = it))
     }
-    ToggleRow("把 @ 当普通字符", p.literalAt, "开启后，键入 @ 只写入正文。仍可点「问伙伴」。", enabled) {
+    ToggleRow("把 @ 当普通字符", p.literalAt, "开启后，键入 @ 只写入正文。", enabled) {
         form.update(p.copy(literalAt = it))
+    }
+    ToggleRow("把 # 当普通字符", p.literalHash, if (p.literalHash) "键入 # 或 ＃ 只写入正文。" else
+        "单独键入 # 或 ＃ 即发送选文。没有选文时，发送光标前紧邻的句子或最后一段短语，无需句末标点。请求可能产生费用。", enabled) {
+        form.update(p.copy(literalHash = it))
     }
     if (!p.literalAt) {
         Note("在行首输入 @ 提问，输入 \\@ 保留符号。邮箱和粘贴的文字不会唤出伙伴。")
@@ -83,8 +91,16 @@ internal fun InputPage(form: SettingsForm, enabled: Boolean) {
         Text("@+ 续写　@@ 仿写　@! 反驳　@~ 陪伴")
         Note("@? 和 @/ 目前不能联网查证或执行任务，可改为讨论。")
     }
+    SectionTitle("蓝字与连聊")
+    Note("轻触蓝字开启连聊。写完下一段，停笔后自动发送。继续输入会重新计时，也可以暂停倒计时。")
+    Options("连聊停笔多久后发送", listOf(3, 8, 15), p.chatDelay, enabled, { "$it 秒" }) {
+        form.update(p.copy(chatDelay = it))
+    }
+    Note("向右滑动蓝字，保留为正文。向左滑动，略过这段。独处或本篇私密时，只能逐次确认发送。")
     SectionTitle("动效")
-    ToggleRow("开启动效", p.motion, enabled = enabled) { form.update(p.copy(motion = it)) }
+    ToggleRow("开启动效", p.motion, "控制页面切换、按压和光标动画。系统关闭动画时也会停用。", enabled) {
+        form.update(p.copy(motion = it))
+    }
     if (p.motion) ToggleRow("光标呼吸", p.breathe, "停笔时，光标缓缓明灭。", enabled) {
         form.update(p.copy(breathe = it))
     }

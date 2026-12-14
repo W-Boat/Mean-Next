@@ -3,8 +3,15 @@ package io.github.wboat.mean.next.ui
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Rect
 import android.os.Looper
 import android.os.SystemClock
+import android.text.TextPaint
+import android.text.style.CharacterStyle
+import android.text.style.LeadingMarginSpan
+import android.view.InputDevice
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
@@ -14,11 +21,15 @@ import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewRootForTest
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import io.github.wboat.mean.next.ai.choices
 import io.github.wboat.mean.next.editor.PaperEdit
 import io.github.wboat.mean.next.store.Draft
 import io.github.wboat.mean.next.store.Notebook
 import io.github.wboat.mean.next.store.Preferences
+import io.github.wboat.mean.next.text.InkRange
 import io.github.wboat.mean.next.text.Patch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -115,8 +126,10 @@ class StudioTest {
         val pending = requireNotNull(s.question)
         pending.input = "轻一点"
         s.settings(true)
+        assertTrue(s.connecting && s.inlineVisible && s.route == Route.PAPER)
         s.savePrefs(Preferences(offline = true, dark = true))
         await { !s.blocked }
+        assertFalse(s.connecting)
         assertSame(pending, s.question)
         s.send(pending)
         assertNull(pending.worker)
@@ -139,12 +152,97 @@ class StudioTest {
     private inner class Scene(val app: Studio, val host: ComposeView, val settle: () -> Unit) {
         val native get() = requireNotNull(find(host, PaperEdit::class.java))
 
+        fun visible(view: View) {
+            val rect = Rect()
+            assertTrue("${view.javaClass.simpleName} is not visible", view.isAttachedToWindow && view.isShown &&
+                view.alpha > 0f && view.getGlobalVisibleRect(rect) && !rect.isEmpty)
+        }
+
+        fun instruction(): InstructionEdit {
+            settle()
+            assertEquals(Route.PAPER, app.route)
+            assertTrue(app.inlineVisible)
+            visible(native)
+            node("inline")
+            return requireNotNull(find(host, InstructionEdit::class.java)).also(::visible)
+        }
+
+        // Use the clipped bounds of the actual Compose nodes, including scroll containers.
+        fun node(label: String, index: Int = 0): SemanticsNode {
+            val root = (host.getChildAt(0) as ViewRootForTest).semanticsOwner.unmergedRootSemanticsNode
+            val matches = mutableListOf<SemanticsNode>()
+            fun visit(n: SemanticsNode) {
+                if (n.config.getOrNull(SemanticsProperties.TestTag) == label ||
+                    n.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(label) == true ||
+                    n.config.getOrNull(SemanticsProperties.Text)?.any { it.text == label } == true) matches.add(n)
+                n.children.forEach(::visit)
+            }
+            visit(root)
+            val found = requireNotNull(matches.getOrNull(index)) { "Missing $label [$index]" }
+            val b = found.boundsInRoot
+            assertTrue("Clipped $label at $b", b.width > 0 && b.height > 0 && b.center.x in 0f..host.width.toFloat() &&
+                b.center.y in 0f..host.height.toFloat())
+            return found
+        }
+
+        fun touch(label: String, swipeDp: Int = 0) {
+            val point = node(label).boundsInRoot.center
+            val start = SystemClock.uptimeMillis()
+            fun dispatch(action: Int, offset: Float) {
+                val event = MotionEvent.obtain(start, SystemClock.uptimeMillis(), action,
+                    point.x + offset, point.y, 0)
+                event.source = InputDevice.SOURCE_TOUCHSCREEN
+                try { assertTrue("Touch rejected for $label", host.dispatchTouchEvent(event)) }
+                finally { event.recycle() }
+            }
+            dispatch(MotionEvent.ACTION_DOWN, 0f)
+            val dx = swipeDp * host.resources.displayMetrics.density
+            if (swipeDp != 0) for (step in 1..4) {
+                elapse(16)
+                dispatch(MotionEvent.ACTION_MOVE, dx * step / 4f)
+            }
+            elapse(16)
+            dispatch(MotionEvent.ACTION_UP, dx)
+            settle()
+        }
+
+        fun complete(q: Question, text: String) {
+            assertSame(q, app.question)
+            assertFalse(app.prefs.connected || q.running)
+            assertNull(q.worker)
+            app.collapse(q)
+            q.error = ""
+            q.answer = text
+            q.complete = true
+            settle()
+            visible(native)
+            node("inline")
+            node("complete-answer")
+        }
+
+        fun assertBlue(bitmap: Bitmap, label: String, index: Int = 0) {
+            val b = node(label, index).boundsInRoot
+            val left = b.left.toInt().coerceAtLeast(0)
+            val row = IntArray(minOf(bitmap.width, b.right.toInt()) - left)
+            val rows = (b.top.toInt().coerceAtLeast(0) until minOf(bitmap.height, b.bottom.toInt())).count { y ->
+                bitmap.getPixels(row, 0, row.size, left, y, row.size, 1)
+                row.count { Color.blue(it) - Color.red(it) > 45 } > 10
+            }
+            assertTrue("$label [$index] 应直接看见建议正文，检测到 $rows 行像素", rows >= 18)
+        }
+
+        fun paintAt(at: Int): TextPaint {
+            val paint = TextPaint(native.paint).apply { color = native.currentTextColor }
+            native.editableText.getSpans(at, at + 1, CharacterStyle::class.java).forEach { it.updateDrawState(paint) }
+            return paint
+        }
+
         fun applyPatch(patch: Patch) {
             native.patch(patch.at, patch.removed, patch.inserted, patch.start, patch.end)
             assertEquals(app.book?.snapshot(), native.editableText.toString())
         }
 
-        fun draw(name: String) {
+        fun draw(name: String, checkImage: (Bitmap) -> Unit = {}) {
             settle()
             assertTrue("No drawing surface for $name", host.width > 0 && host.height > 0)
             val image = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
@@ -153,6 +251,7 @@ class StudioTest {
                 val file = File("build/reports/mean-next/$name.png")
                 file.parentFile!!.mkdirs()
                 file.outputStream().use { assertTrue(image.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+                checkImage(image)
             } finally {
                 image.recycle()
             }
@@ -219,11 +318,22 @@ class StudioTest {
             assertEquals(sentence, question.target.text)
             draw("02-connect")
             // A synthetic response belongs only to this test. No model, API key or network is used.
-            requireNotNull(find(host, InstructionEdit::class.java)).editableText.append("让她犹豫一下")
+            instruction().editableText.append("让她犹豫一下")
             assertEquals("让她犹豫一下", question.input)
-            question.answer = "她把票角捋平，才将车票收进口袋。"
-            question.complete = true
-            draw("03-proposal")
+            touch("send")
+            assertTrue(app.connecting && app.inlineVisible)
+            assertEquals(Route.PAPER, app.route)
+            visible(native)
+            node("inline-connection")
+            node("连接模型")
+            node("保存连接")
+            draw("25-inline-connection")
+            app.closeConnection()
+            assertSame(question, app.question)
+            assertEquals("让她犹豫一下", instruction().editableText.toString())
+            assertEquals(sentence, native.editableText.toString())
+            complete(question, "她把票角捋平，才将车票收进口袋。")
+            draw("03-proposal") { assertBlue(it, "complete-answer") }
             app.protectAndAdopt(question) { applyPatch(it) }
             await { !app.blocked }
             assertEquals(question.answer, native.text.toString())
@@ -239,6 +349,16 @@ class StudioTest {
             assertEquals(Route.LIBRARY, app.route)
             assertEquals(5, app.heads.size)
             draw("04-library")
+            touch("多选")
+            touch("全选")
+            node("已选 5 篇")
+            draw("26-multi-select")
+            touch("反选")
+            node("已选 0 篇")
+            touch("全选")
+            node("已选 5 篇")
+            touch("取消多选")
+            node("多选")
             app.settings(false)
             draw("05-settings")
             app.back()
@@ -314,7 +434,7 @@ class StudioTest {
             val q = requireNotNull(app.question)
             assertTrue(q.typed && q.includeQuote && app.inlineVisible)
             assertEquals(dialogue, q.quote)
-            val field = requireNotNull(find(host, InstructionEdit::class.java))
+            val field = instruction()
             val instruction = "给我三个这个人物可能说的回答"
             field.editableText.append(instruction)
             assertEquals(instruction, q.input)
@@ -334,7 +454,9 @@ class StudioTest {
             q.complete = true
             assertNull(q.worker)
             assertEquals(original, app.book?.snapshot())
-            draw("10-candidates")
+            draw("10-candidates") { bitmap ->
+                repeat(3) { assertBlue(bitmap, "complete-answer", it) }
+            }
             applyPatch(requireNotNull(app.adopt(q)))
             assertEquals(original + "那就从今天重新认识我吧。", native.editableText.toString())
             applyPatch(requireNotNull(app.undo()))
@@ -380,7 +502,7 @@ class StudioTest {
             assertTrue(input.commitText("@", 1))
             settle()
             val q = requireNotNull(app.question)
-            requireNotNull(find(host, InstructionEdit::class.java)).editableText.append("~")
+            instruction().editableText.append("~")
             assertEquals("@~", q.literal)
             assertTrue(q.quietOnly)
             assertFalse(app.prefs.connected)
@@ -510,6 +632,7 @@ class StudioTest {
             native.setSelection(0, dialogue.length)
             native.requestRewrite()
             assertEquals(dialogue, app.question?.target?.text)
+            instruction()
             draw("19-narrow")
         }
     }
@@ -522,22 +645,168 @@ class StudioTest {
             native.requestRewrite()
             val q = requireNotNull(app.question)
             q.input = "让她说得更慢些"
-            q.answer = "她停了停，才问：“他要是什么都不记得了，还是从前那个人吗？”"
-            q.complete = true
-            draw("20-landscape")
-            val bitmap = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
-            try {
-                host.draw(Canvas(bitmap))
-                // The left side excludes action buttons. Check actual lines of blue suggestion ink.
-                val rows = (host.height / 2 until host.height - 100).count { y ->
-                    (host.width / 10 until host.width / 2).count { x ->
-                        val pixel = bitmap.getPixel(x, y)
-                        android.graphics.Color.blue(pixel) - android.graphics.Color.red(pixel) > 45
-                    } > 10
-                }
-                assertTrue("横屏应直接看见建议正文，检测到 $rows 行像素", rows >= 18)
-            } finally { bitmap.recycle() }
+            complete(q, "她停了停，才问：“他要是什么都不记得了，还是从前那个人吗？”")
+            draw("20-landscape") { assertBlue(it, "complete-answer") }
             assertEquals(dialogue, native.editableText.toString())
+        }
+    }
+
+    @Test fun anInlineRewriteReservesSpaceBetweenParagraphsAndReleasesItOnDiscard() {
+        val sentence = "她把车票放回口袋。"
+        val text = "候车室安静下来。\n$sentence\n广播又响了一遍。"
+        val from = text.indexOf(sentence)
+        val until = from + sentence.length
+        render(handwritten(text, Preferences(motion = false))) {
+            fun followingTop(): Int {
+                val layout = requireNotNull(native.layout)
+                return layout.getLineTop(layout.getLineForOffset(until + 1))
+            }
+            val before = followingTop()
+            native.setSelection(from, until)
+            native.requestRewrite()
+            val q = requireNotNull(app.question)
+            assertEquals(sentence, q.target.text)
+            instruction().editableText.append("写出一点犹豫")
+            complete(q, "她捏着票角，迟迟没松手。")
+            val panel = node("inline").boundsInRoot
+            val paper = node("paper").boundsInRoot
+            val origin = paper.top + native.extendedPaddingTop - native.scrollY
+            assertTrue("Answer covers the following paragraph", panel.bottom <= origin + followingTop() + 1f)
+            assertTrue("Answer must follow the selected line", panel.top >= origin + before - 1f)
+            assertEquals(text, native.editableText.toString())
+            draw("30-between-paragraphs") { assertBlue(it, "complete-answer") }
+            touch("complete-answer", swipeDp = -88)
+            assertNull(app.question)
+            assertEquals(before, followingTop())
+            assertEquals(text, native.editableText.toString())
+            assertEquals(text, app.book?.snapshot())
+        }
+    }
+
+    @Test fun markdownIsPaintedOnTheEditableAndToolsLeaveItIntact() {
+        val text = "# 南站\n\n她把车票放进了**旧信封**。\n\n> 到站以后，给我写信。\n\n" +
+            "- [x] 买票\n- [ ] 寄信\n\n车次 `G102`，七点出发。"
+        render(handwritten(text)) {
+            visible(native)
+            assertEquals(text, native.editableText.toString())
+            val title = paintAt(text.indexOf("南站"))
+            assertTrue(title.isFakeBoldText && title.textSize > native.textSize)
+            assertTrue(paintAt(text.indexOf("旧信封")).isFakeBoldText)
+            assertFalse(paintAt(text.indexOf("车票")).isFakeBoldText)
+            val quote = text.indexOf("到站")
+            assertTrue(native.editableText.getSpans(quote, quote + 1, LeadingMarginSpan::class.java)
+                .any { it.getLeadingMargin(true) > 0 })
+            assertNotEquals(0, paintAt(text.indexOf("G102")).bgColor)
+            draw("21-markdown")
+            touch("more")
+            assertTrue(app.toolsOpen)
+            visible(native)
+            node("tool-panel")
+            node("向左选")
+            draw("27-tools")
+            touch("排版")
+            node("引用")
+            draw("28-formatting")
+            touch("more")
+            assertFalse(app.toolsOpen)
+            assertEquals(text, native.editableText.toString())
+            assertEquals(text, app.book?.snapshot())
+            assertTrue(app.marks.isEmpty())
+        }
+    }
+
+    @Test fun hashStaysOutOfThePaperAndOnlySwipingRightPersistsColoredInk() {
+        val original = "她为什么没有回头？"
+        val answer = "她怕一回头，就舍不得走了。"
+        val body = "$original\n$answer"
+        val ink = listOf(InkRange(original.length + 1, body.length))
+        render(handwritten(original, Preferences(motion = false))) {
+            val revision = requireNotNull(app.book).revision
+            val input = requireNotNull(native.onCreateInputConnection(EditorInfo()))
+            assertTrue(input.commitText("#", 1))
+            elapse(400)
+            val q = requireNotNull(app.question)
+            assertTrue(q.quick && q.includeQuote && app.inlineVisible)
+            assertEquals("#", q.literal)
+            assertEquals(original, q.quote)
+            assertEquals(original, native.editableText.toString())
+            assertEquals(revision, app.book?.revision)
+            assertTrue(q.error.isNotBlank())
+            assertNull(q.worker)
+            assertEquals(q.input, instruction().editableText.toString())
+            draw("24-hash")
+            complete(q, answer)
+            draw("29-hash-answer") { assertBlue(it, "complete-answer") }
+            touch("complete-answer", swipeDp = 88)
+            await { !app.blocked }
+            settle()
+            assertNull(app.question)
+            assertEquals(body, native.editableText.toString())
+            assertEquals(ink, app.marks)
+            applyPatch(requireNotNull(app.undo()))
+            assertEquals(original, native.editableText.toString())
+            assertTrue(app.marks.isEmpty())
+            applyPatch(requireNotNull(app.redo()))
+            assertEquals(ink, app.marks)
+            app.background()
+            await { app.saving == SaveState.SAVED }
+            val saved = notebook().load(q.target.id)
+            assertEquals(body, saved.text)
+            assertEquals(ink, saved.ink)
+        }
+        render {
+            visible(native)
+            assertNull(app.question)
+            assertEquals(body, native.editableText.toString())
+            assertEquals(ink, app.marks)
+            assertEquals(native.currentTextColor, paintAt(0).color)
+            val blue = paintAt(original.length + 1).color
+            assertTrue(Color.blue(blue) - Color.red(blue) > 45)
+            draw("22-reopened-ink") { assertBlue(it, "paper") }
+        }
+    }
+
+    @Test fun tappingAnAnswerKeepsItInlineAndOfflinePausesNeverSendOrSaveTheConversation() {
+        val line = "她把车票放回口袋。"
+        val first = "车票上还写着谁的名字？"
+        val prompt = "能从她的动作里看出来吗？"
+        render(handwritten(line, Preferences(motion = false))) {
+            val input = requireNotNull(native.onCreateInputConnection(EditorInfo()))
+            assertTrue(input.commitText("@", 1))
+            instruction().editableText.append("问我一句。")
+            val q = requireNotNull(app.question)
+            assertEquals("问我一句。", q.input)
+            complete(q, first)
+            touch("complete-answer")
+            val next = requireNotNull(app.question)
+            assertTrue(next.continuous && !app.expanded)
+            assertEquals(listOf(first), next.thread)
+            assertEquals(first, next.parent)
+            val field = instruction()
+            assertTrue(field.editableText.isEmpty())
+            field.editableText.append(prompt)
+            assertEquals(prompt, next.input)
+            elapse((app.prefs.chatDelay + 1) * 1000L)
+            assertNull(next.worker)
+            assertNull(next.countdownJob)
+            assertEquals(0, next.countdown)
+            assertEquals(prompt, instruction().editableText.toString())
+            draw("23-conversation") { assertBlue(it, first) }
+            complete(next, "她用拇指遮住了第二个名字。")
+            touch("complete-answer", swipeDp = -88)
+            val retained = requireNotNull(app.question)
+            assertNotSame(next, retained)
+            assertEquals(listOf(first), retained.thread)
+            assertTrue(retained.answer.isEmpty())
+            instruction()
+            touch(first, swipeDp = -88)
+            assertNull(app.question)
+            assertFalse(app.inlineVisible)
+            assertEquals(line, native.editableText.toString())
+            assertTrue(app.marks.isEmpty())
+            app.background()
+            await { app.saving == SaveState.SAVED }
+            assertEquals(line, notebook().load(q.target.id).text)
         }
     }
 }

@@ -212,6 +212,65 @@ class PaperEditTest {
     }
 
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    @Test fun temporarySpaceAddsHeightOnlyBelowTheWrappedAnchorAndPreservesPreedit() {
+        val view = editor()
+        val value = "正文与折行".repeat(30) + "\n第二段"
+        view.load(value, 0, 0)
+        fun measure() {
+            fun exact(n: Int) = View.MeasureSpec.makeMeasureSpec(n, View.MeasureSpec.EXACTLY)
+            view.measure(exact(180), exact(420))
+            view.layout(0, 0, 180, 420)
+        }
+        measure()
+        val at = checkNotNull(view.layout).getLineStart(1)
+        view.setSelection(at)
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        input.setComposingRegion(at, at + 1)
+        val buffer = view.editableText
+        view.changed = { _, _, _ -> error("spacing wrote text") }
+        var bottom = -1f
+        view.onAnchor = { _, _, y -> bottom = y }
+        val layout = checkNotNull(view.layout)
+        val original = List(layout.lineCount) { layout.getLineBottom(it) }
+        view.spacingBelow(at, 85)
+        measure()
+        fun checkSpace(line: Int, pixels: Int) {
+            val lines = checkNotNull(view.layout)
+            for (i in original.indices) {
+                assertEquals(original[i] + if (i < line) 0 else pixels, lines.getLineBottom(i))
+            }
+            val anchorLine = if (pixels > 0) line else 1
+            assertEquals((view.extendedPaddingTop + original[anchorLine] - view.scrollY).toFloat(), bottom, .01f)
+            assertTrue(view.composing)
+            assertSame(buffer, view.editableText)
+            assertEquals(value, buffer.toString())
+            assertEquals(at to at, view.selectionStart to view.selectionEnd)
+        }
+        checkSpace(1, 85)
+        view.spacingBelow(at, 85)
+        view.spacingBelow(layout.getLineStart(2), 51)
+        measure()
+        checkSpace(2, 51)
+        view.spacingBelow(0, 0)
+        measure()
+        checkSpace(0, 0)
+    }
+
+    @Test fun emptyTailSpacingResetsWithoutInsertingBlankLines() {
+        val view = editor()
+        val base = view.paddingBottom
+        for (value in listOf("", "正文\n")) {
+            view.load(value, value.length, value.length)
+            view.spacingBelow(view.length(), 60)
+            view.spacingBelow(view.length(), 72)
+            assertEquals(base + 72, view.paddingBottom)
+            assertEquals(value, view.text.toString())
+            view.spacingBelow(0, 0)
+            assertEquals(base, view.paddingBottom)
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun anchorFollowsSelectionEndAndViewportRestoresIndependently() {
         val view = editor()
         val original = "春风\n".repeat(80)

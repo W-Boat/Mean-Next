@@ -1,30 +1,49 @@
 package io.github.wboat.mean.next.settings
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.mind.Memo
 import io.github.wboat.mean.next.ui.Field
+import io.github.wboat.mean.next.ui.TextButton
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
+private enum class MemoryAction { CREATE, EDIT, FORGET, CLEAR }
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun MemoryPage(mind: CompanionMind, enabled: Boolean, sharing: Boolean, onMind: (String, String, String) -> Unit) {
-    var creating by remember { mutableStateOf(false) }
-    var editing by remember { mutableStateOf<Memo?>(null) }
-    var forgetting by remember { mutableStateOf<Memo?>(null) }
-    var clearing by remember { mutableStateOf(false) }
+    // Keep only one inline editor. Its unsaved text must survive scrolling off screen, never activity state.
+    var action by remember { mutableStateOf<MemoryAction?>(null) }
+    var target by remember { mutableStateOf<Memo?>(null) }
+    var draft by remember { mutableStateOf("") }
+    val focus = LocalFocusManager.current
+    fun show(next: MemoryAction?, memo: Memo? = null) {
+        focus.clearFocus()
+        action = next
+        target = memo
+        draft = if (next == MemoryAction.EDIT) memo?.text.orEmpty() else ""
+    }
+    val cancel: () -> Unit = { show(null) }
+    BackHandler(action != null, onBack = cancel)
+    val edit: (String) -> Unit = { draft = it }
+    val apply: (String) -> Unit = { value ->
+        val memo = target
+        cancel()
+        if (memo == null) onMind("remember", "", value) else onMind("edit", memo.id, value)
+    }
     val memories = remember(mind) { mind.memories }
     val date = remember { DateTimeFormatter.ofPattern("yyyy.MM.dd HH:mm").withZone(ZoneId.systemDefault()) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 22.dp, end = 22.dp, bottom = 36.dp)) {
@@ -34,7 +53,8 @@ internal fun MemoryPage(mind: CompanionMind, enabled: Boolean, sharing: Boolean,
                 if (sharing) Note("已授权共享偏好。允许共享时，手动提问会带上手动记忆。")
                 if (memories.isEmpty()) Text("还没有记忆。可以先记下一个写作习惯。", Modifier.padding(top = 16.dp))
                 if (memories.size < 32) {
-                    TextButton(enabled = enabled, onClick = { creating = true }) { Text("添加记忆") }
+                    if (action == MemoryAction.CREATE) MemoEditor(null, draft, enabled, edit, cancel, apply)
+                    else TextButton(enabled = enabled && action == null, onClick = { show(MemoryAction.CREATE) }) { Text("添加记忆") }
                 } else Note("已有 32 条记忆。忘记一条后可以继续添加。")
             }
         }
@@ -43,70 +63,51 @@ internal fun MemoryPage(mind: CompanionMind, enabled: Boolean, sharing: Boolean,
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text(memo.text, Modifier.padding(top = 16.dp), style = MaterialTheme.typography.bodyLarge)
                 Note("${memo.source} · ${date.format(Instant.ofEpochMilli(memo.time))}")
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    TextButton(enabled = enabled, onClick = { editing = memo }) { Text("纠正") }
-                    TextButton(enabled = enabled, onClick = { forgetting = memo }) {
-                        Text("忘记", color = MaterialTheme.colorScheme.error)
+                when {
+                    target?.id == memo.id && action == MemoryAction.EDIT -> MemoEditor(memo, draft, enabled, edit, cancel, apply)
+                    target?.id == memo.id && action == MemoryAction.FORGET -> {
+                        ConfirmAction("忘记这条记忆？", "立即删除，无法撤销。", "忘记", cancel) {
+                            cancel()
+                            onMind("forget", memo.id, "")
+                        }
+                    }
+                    else -> FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(enabled = enabled && action == null, onClick = { show(MemoryAction.EDIT, memo) }) { Text("纠正") }
+                        TextButton(enabled = enabled && action == null, onClick = { show(MemoryAction.FORGET, memo) }) {
+                            Text("忘记", color = MaterialTheme.colorScheme.error)
+                        }
                     }
                 }
             }
         }
         if (memories.isNotEmpty()) item(key = "clear", contentType = "clear") {
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            TextButton(enabled = enabled, onClick = { clearing = true }) {
+            if (action == MemoryAction.CLEAR) ConfirmAction(
+                "清空记忆与学习记录？", "立即删除全部手动和自动记忆、反馈与文风摘要。此操作无法撤销。",
+                "全部清空", cancel,
+            ) {
+                cancel()
+                onMind("clear", "", "")
+            } else TextButton(enabled = enabled && action == null, onClick = { show(MemoryAction.CLEAR) }) {
                 Text("清空记忆与学习记录", color = MaterialTheme.colorScheme.error)
             }
         }
     }
-    if (creating || editing != null) {
-        val memo = editing
-        fun closeEditor() {
-            creating = false
-            editing = null
-        }
-        MemoEditor(memo, enabled, ::closeEditor) { value ->
-            closeEditor()
-            if (memo == null) onMind("remember", "", value) else onMind("edit", memo.id, value)
-        }
-    }
-    forgetting?.let { memo ->
-        ConfirmAction("忘记这条记忆？", "${memo.text}\n\n立即删除，无法撤销。", "忘记", { forgetting = null }) {
-            forgetting = null
-            onMind("forget", memo.id, "")
-        }
-    }
-    if (clearing) ConfirmAction(
-        "清空记忆与学习记录？", "立即删除全部手动和自动记忆、反馈与文风摘要。此操作无法撤销。",
-        "全部清空", { clearing = false },
-    ) {
-        clearing = false
-        onMind("clear", "", "")
-    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MemoEditor(memo: Memo?, enabled: Boolean, dismiss: () -> Unit, apply: (String) -> Unit) {
-    var text by remember(memo) { mutableStateOf(memo?.text.orEmpty()) }
+private fun MemoEditor(memo: Memo?, text: String, enabled: Boolean, edit: (String) -> Unit, dismiss: () -> Unit, apply: (String) -> Unit) {
     val value = text.trim()
-    AlertDialog(
-        onDismissRequest = dismiss,
-        title = { Text(if (memo == null) "添加记忆" else "纠正记忆") },
-        text = {
-            CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
-                Column(Modifier.verticalScroll(rememberScrollState())) {
-                    Field(text, "例如，保留人物说话时的停顿", Modifier.semantics { contentDescription = "记忆内容" }, singleLine = false) {
-                        text = it
-                    }
-                    Note("${value.length} / 240 · 确认后立即生效", value.length > 240)
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = enabled && value.isNotBlank() && value.length <= 240 && value != memo?.text,
-                onClick = { apply(value) },
-            ) { Text(if (memo == null) "记住" else "确认纠正") }
-        },
-        dismissButton = { TextButton(onClick = dismiss) { Text("取消") } },
-    )
+    Text(if (memo == null) "添加记忆" else "纠正记忆", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleMedium)
+    CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+        Field(text, "例如，保留人物说话时的停顿", Modifier.semantics { contentDescription = "记忆内容" },
+            singleLine = false, enabled = enabled, onEdit = edit)
+    }
+    Note("${value.length} / 240 · 确认后立即生效", value.length > 240)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        TextButton(onClick = dismiss) { Text("取消") }
+        TextButton(enabled = enabled && value.isNotBlank() && value.length <= 240 && value != memo?.text,
+            onClick = { apply(value) }) { Text(if (memo == null) "记住" else "确认纠正") }
+    }
 }

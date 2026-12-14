@@ -3,16 +3,19 @@ package io.github.wboat.mean.next.settings
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
 import io.github.wboat.mean.next.ai.validEndpoint
 import io.github.wboat.mean.next.store.Preferences
 import io.github.wboat.mean.next.ui.Field
 import io.github.wboat.mean.next.ui.SectionTitle
+import io.github.wboat.mean.next.ui.TextButton
 
 private val defaultEndpoint = Preferences().endpoint
 
@@ -93,33 +96,61 @@ internal class ConnectionState(
     }
 }
 
+/** The editor owns scrolling and closes the form only after a successful write. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ConnectionPage(form: SettingsForm, connection: ConnectionState, enabled: Boolean, connectionOnly: Boolean) {
+internal fun InlineConnection(prefs: Preferences, saving: Boolean, onSave: (Preferences) -> Unit, onBack: () -> Unit) {
+    val form = remember(prefs) { SettingsForm(prefs) }
+    val connection = form.connection()
+    val focus = LocalFocusManager.current
+    CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+        Column(Modifier.fillMaxWidth()) {
+            Text("连接模型", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+            ConnectionPage(form, connection, !saving, connectionOnly = false, compact = true)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                TextButton(enabled = !saving, onClick = { focus.clearFocus(); onBack() }) { Text("返回") }
+                TextButton(enabled = !saving && form.changed && connection.configured,
+                    onClick = { focus.clearFocus(); onSave(form.candidate) }) {
+                    Text(if (saving) "保存中" else "保存连接")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ConnectionPage(
+    form: SettingsForm, connection: ConnectionState, enabled: Boolean, connectionOnly: Boolean, compact: Boolean = false,
+) {
     val draft = form.draft
     val endpoint = draft.endpoint
     val showOffline = remember(form, connectionOnly) { connectionOnly || form.draft.offline }
     if (showOffline) OfflineSetting(form, enabled)
-    SectionTitle("服务基址")
-    Field(endpoint, defaultEndpoint, Modifier.semantics { contentDescription = "服务基址" }) { value ->
+    @Composable fun Label(text: String) {
+        if (compact) Text(text, Modifier.padding(top = 6.dp, bottom = 3.dp), style = MaterialTheme.typography.labelLarge)
+        else SectionTitle(text)
+    }
+    Label("HTTPS 服务基址")
+    Field(endpoint, defaultEndpoint, Modifier.semantics { contentDescription = "服务基址" }, enabled = enabled) { value ->
         if (enabled && value != form.draft.endpoint) form.update(form.draft.copy(endpoint = value))
     }
     if (connection.addressValid) {
-        Note("使用兼容 OpenAI 的 HTTPS 服务。发送时自动追加 /chat/completions。")
+        if (!compact) Note("使用兼容 OpenAI 的 HTTPS 服务。发送时自动追加 /chat/completions。")
     } else {
         Note("请填写有效的 HTTPS 基址，去掉查询参数和末尾的 /chat/completions。", true)
     }
-    SectionTitle("模型名称")
-    Field(draft.model, "填写服务商提供的模型 ID", Modifier.semantics { contentDescription = "模型名称" }) {
+    Label("模型名称")
+    Field(draft.model, "填写服务商提供的模型 ID", Modifier.semantics { contentDescription = "模型名称" }, enabled = enabled) {
         if (enabled) form.update(form.draft.copy(model = it))
     }
     connection.modelError?.let { Note(it, true) }
-    SectionTitle("API 密钥")
+    Label("API 密钥")
     // Drop the editor's undo history on every address change, including after clearing the form.
     val editor = form.keyEditor
     key(editor) {
         Field(
             draft.apiKey, if (form.keepKey) "已保存，输入新密钥可替换" else "输入 API 密钥",
-            Modifier.semantics { contentDescription = "API 密钥" }, secret = true,
+            Modifier.semantics { contentDescription = "API 密钥" }, secret = true, enabled = enabled,
         ) {
             if (enabled && editor == form.keyEditor) form.update(form.draft.copy(apiKey = it))
         }
@@ -128,11 +159,17 @@ internal fun ConnectionPage(form: SettingsForm, connection: ConnectionState, ena
     when {
         connection.empty && form.clearing -> Note("保存后将清除本机的模型连接。")
         form.revoking -> Note("保存后，如需自动短答或共享偏好，请在「我的伙伴」重新授权。")
+        compact -> Note("兼容 OpenAI 的服务。保存只写入本机，返回后再确认发送。")
         else -> Note("保存连接不会发送文稿。自动短答和共享偏好需在「我的伙伴」单独授权。")
     }
-    if (!connection.empty) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            TextButton(enabled = enabled, onClick = form::clearConnection) {
+    if (!connection.empty && !compact) {
+        var clearing by remember(form, enabled) { mutableStateOf(false) }
+        if (clearing) ConfirmAction("清除模型连接？", "保存后将移除模型和密钥，并关闭自动短答与偏好共享。",
+            "清除连接", { clearing = false }) {
+            clearing = false
+            form.clearConnection()
+        } else Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+            TextButton(enabled = enabled, onClick = { clearing = true }) {
                 Text("清除连接", color = MaterialTheme.colorScheme.error)
             }
         }
