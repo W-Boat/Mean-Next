@@ -33,14 +33,14 @@ internal fun Settings(
     saving: Boolean,
     onSave: (Preferences) -> Unit,
     onBack: () -> Unit,
-    companionOnly: Boolean = false,
-    mind: CompanionMind? = null,
-    reason: String = "",
-    privatePaper: Boolean = false,
-    onPrivate: (Boolean) -> Unit = {},
-    onMind: (String, String, String) -> Unit = { _, _, _ -> },
-    onQuiet: () -> Unit = {},
-    quiet: Boolean = false,
+    companionOnly: Boolean,
+    mind: CompanionMind,
+    reason: String,
+    privatePaper: Boolean,
+    onPrivate: (Boolean) -> Unit,
+    onMind: (String, String, String) -> Unit,
+    onQuiet: () -> Unit,
+    quiet: Boolean,
 ) {
     val root = when {
         connectionOnly -> Page.CONNECTION
@@ -76,13 +76,13 @@ internal fun Settings(
             path = path.dropLast(1)
         }
     }
-    BackHandler(onBack = ::back)
+    BackHandler { back() }
     val canSave = !saving && form.changed && connection.valid && form.styleValid
     // Neither secret input nor local memories and writing preferences belong in the activity state.
     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
         Column(Modifier.fillMaxSize()) {
             PageBar(
-                title = current.page.title, onBack = ::back,
+                title = current.page.title, onBack = { back() },
                 action = when {
                     current.page == Page.MEMORY -> ""
                     saving -> "保存中"
@@ -98,7 +98,7 @@ internal fun Settings(
             )
             key(current) {
                 if (current.page == Page.MEMORY) {
-                    if (mind != null) MemoryPage(mind, !saving, prefs.useMemory, onMind)
+                    MemoryPage(mind, !saving, prefs.useMemory, onMind)
                     return@key
                 }
                 Column(

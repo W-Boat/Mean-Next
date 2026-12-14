@@ -13,6 +13,7 @@ import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.ViewRootForTest
 import io.github.wboat.mean.next.ai.choices
 import io.github.wboat.mean.next.editor.PaperEdit
 import io.github.wboat.mean.next.store.Draft
@@ -161,7 +162,9 @@ class StudioTest {
     private fun render(app: Studio = studio(), scene: Scene.() -> Unit) {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val frames = BroadcastFrameClock()
-        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + frames)
+        var failure: Throwable? = null
+        val errors = kotlinx.coroutines.CoroutineExceptionHandler { _, thrown -> failure = thrown }
+        val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + frames + errors)
         val composer = Recomposer(owner.coroutineContext)
         val host = ComposeView(activity.get())
         fun settle() {
@@ -169,6 +172,9 @@ class StudioTest {
                 Snapshot.sendApplyNotifications()
                 elapse(16)
                 frames.sendFrame(SystemClock.uptimeMillis() * 1_000_000L)
+                failure?.let { throw it }
+                // Subcomposed content (including the native instruction input) is mounted at measure time.
+                (host.getChildAt(0) as ViewRootForTest).measureAndLayoutForTest()
             }
         }
         try {
@@ -181,6 +187,7 @@ class StudioTest {
             activity.get().setContentView(host)
             settle()
             Scene(app, host, ::settle).scene()
+            failure?.let { throw it }
             app.background()
             await { app.saving != SaveState.WRITING && !app.blocked }
             assertNotEquals(SaveState.FAILED, app.saving)
