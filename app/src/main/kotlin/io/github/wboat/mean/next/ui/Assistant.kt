@@ -255,4 +255,3 @@ internal val Question.readyToSend: Boolean
     }
     if (q.feedback.isNotBlank()) Text(q.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, fontSize = 14.sp)
 }
-}
