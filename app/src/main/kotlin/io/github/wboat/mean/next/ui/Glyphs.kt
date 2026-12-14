@@ -49,10 +49,13 @@ private fun artwork(mark: Mark): ShapeData = when (mark) {
     Mark.BOOK -> ShapeData("M2 4Q7 2.5 12 5.5Q17 2.5 22 4V19Q17 17.5 12 20.5Q7 17.5 2 19ZM12 5.5V20")
     Mark.ADD -> ShapeData("M3 12H21M12 3V21")
     Mark.CLOSE -> ShapeData("M4.5 4.5L19.5 19.5M4.5 19.5L19.5 4.5")
-    Mark.GEAR -> ShapeData("M2.5 7H6M12 7H21.5M2.5 17H12M18 17H21.5M6 7A3 3 0 1 1 12 7A3 3 0 1 1 6 7ZM12 17A3 3 0 1 1 18 17A3 3 0 1 1 12 17Z")
+    Mark.GEAR -> ShapeData("M10.4 2H13.6L14.2 4.5L15.8 5.2L18 3.9L20.1 6L18.8 8.2L19.5 9.8L22 10.4V13.6" +
+        "L19.5 14.2L18.8 15.8L20.1 18L18 20.1L15.8 18.8L14.2 19.5L13.6 22H10.4L9.8 19.5L8.2 18.8" +
+        "L6 20.1L3.9 18L5.2 15.8L4.5 14.2L2 13.6V10.4L4.5 9.8L5.2 8.2L3.9 6L6 3.9L8.2 5.2L9.8 4.5Z" +
+        "M15.5 12A3.5 3.5 0 1 1 8.5 12A3.5 3.5 0 1 1 15.5 12Z")
     Mark.UNDO -> ShapeData("M9 3.5L2.5 10L9 16.5M3 10H16A5 5 0 0 1 16 20H13")
     Mark.REDO -> ShapeData("M15 3.5L21.5 10L15 16.5M21 10H8A5 5 0 0 0 8 20H11")
-    Mark.EXPORT -> ShapeData("M3.5 13V18Q3.5 21 6.5 21H17.5Q20.5 21 20.5 18V13M12 15V2.5M6.5 8L12 2.5L17.5 8")
+    Mark.EXPORT -> ShapeData("M3 14V18Q3 21 6 21H18Q21 21 21 18V14M12 2.5V15.5M6.5 10L12 15.5L17.5 10")
     Mark.ARROW -> ShapeData("M8.5 3L17.5 12L8.5 21")
     Mark.SEND -> ShapeData("M12 21V3M4.5 10.5L12 3L19.5 10.5")
     Mark.STOP -> ShapeData(fill = "M7 4H17Q20 4 20 7V17Q20 20 17 20H7Q4 20 4 17V7Q4 4 7 4Z")
@@ -185,12 +188,12 @@ internal fun drawGlyph(canvas: Canvas, mark: Mark, bounds: RectF, color: Int, ac
         }
         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = colors.outlineVariant)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
             for (mark in Mark.entries) {
-                Column(Modifier.width(58.dp).testTag("glyph-${mark.name}"), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Glyph(mark, colors.onSurface, Modifier.padding(vertical = 6.dp))
+                Column(Modifier.width(66.dp).testTag("glyph-${mark.name}"), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Glyph(mark, colors.onSurface, Modifier.padding(vertical = 9.dp))
                     Text(stringResource(mark.title), color = colors.onSurfaceVariant, textAlign = TextAlign.Center,
-                        fontSize = 12.sp, lineHeight = 18.sp)
+                        fontSize = 13.sp, lineHeight = 19.sp)
                 }
             }
         }

@@ -20,7 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -62,7 +62,7 @@ private fun LazyListState.numbered(): List<Any> {
     val currentView by rememberUpdatedState(view)
     val currentPatch by rememberUpdatedState(apply)
     val host = remember(s, m) { ToolHost(s, m, { currentView() }) { currentPatch(it) } }
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val prefs = s.prefs
     val tools = remember(prefs.toolbar) {
         val saved = Toolbox.decode(prefs.toolbar)
@@ -80,7 +80,7 @@ private fun LazyListState.numbered(): List<Any> {
     fun save(next: Toolbox, rows: Int = count): Boolean {
         if (s.blocked || s.book !== m) return false
         val json = next.encode()
-        if (json == null) { s.message = context.getString(R.string.tool_full); return false }
+        if (json == null) { s.message = resources.getString(R.string.tool_full); return false }
         s.saveToolbar(json, rows)
         return true
     }
@@ -94,7 +94,7 @@ private fun LazyListState.numbered(): List<Any> {
     fun pin(key: ToolKey) {
         if (key.command == Command.UNDO) return
         val next = if (count == 2 && tools.split == null) tools.copy(split = tools.boundary).toggle(key) else tools.toggle(key)
-        if (save(next) && count == 0 && key !in tools.pins) s.message = context.getString(R.string.tool_hidden)
+        if (save(next) && count == 0 && key !in tools.pins) s.message = resources.getString(R.string.tool_hidden)
     }
     fun edit(item: ToolKey?) {
         if (host.ready() != null) { alt = false; original = item; draft = true }

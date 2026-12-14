@@ -21,7 +21,7 @@
     <string name="tool_indent">缩进</string>
     <string name="tool_outdent">减少缩进</string>
     <string name="tool_format">整理</string>
-    <string name="tool_delete">删除段落</string>
+    <string name="tool_delete">删除本段</string>
     <string name="tool_drag">滑动光标</string>
     <string name="tool_extend">延伸选择</string>
     <string name="tool_keyboard">开键盘</string>
@@ -70,8 +70,8 @@
     <string name="tool_done">已完成</string>
     <string name="tool_code">代码</string>
     <string name="tool_block">代码块</string>
-    <string name="tool_formula">公式</string>
-    <string name="tool_footnote">脚注</string>
+    <string name="tool_formula">公式标记</string>
+    <string name="tool_footnote">脚注标记</string>
     <string name="tool_composing">请先完成当前输入。</string>
     <string name="tool_clip_failed">无法读取剪贴板。</string>
     <string name="tool_clip_empty">剪贴板里没有可粘贴的文字。</string>
@@ -82,15 +82,15 @@
     <string name="tool_cancel_ask">放弃这次提问</string>
     <string name="tool_answering">正在回答</string>
     <string name="tool_continue">继续查看</string>
-    <string name="tool_ask">问伙伴</string>
+    <string name="tool_ask">提问</string>
     <string name="tool_quick">问上句</string>
     <string name="tool_close">收起</string>
-    <string name="tool_more">更多</string>
+    <string name="tool_more">工具</string>
     <string name="tool_private">本篇私密</string>
     <string name="tool_blank">新文稿</string>
     <string name="tool_edited">编辑中</string>
     <string name="tool_saving">保存中</string>
-    <string name="tool_saved">已存本机</string>
+    <string name="tool_saved">已保存</string>
     <string name="tool_failed">未保存</string>
     <string name="tool_edit">编辑</string>
     <string name="tool_symbols">符号</string>
@@ -139,5 +139,5 @@
     <string name="tool_add_slot">加填字位</string>
     <string name="tool_preview">光标落点预览</string>
     <string name="tool_marker">│</string>
-    <string name="tool_template_hint">左右两侧之间是填字位。用 %1$s 添加更多填字位，插入后点“下一处”跳转。日期示例 %2$s</string>
+    <string name="tool_template_hint">左右两侧之间是填字位。用 %1$s 添加更多填字位，插入后按回车或点“下一处”跳转。日期示例 %2$s</string>
 </resources>

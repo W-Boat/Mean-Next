@@ -52,9 +52,11 @@ jobs:
             43-typeset 44-punctuation 45-pins 46-template 47-glyphs 48-glyphs-night
             49-storage-failure 50-selection 51-four-actions 52-double-size 53-large-instruction
           )
+          printf 'scene\tcreated_utc\tcommit\trun\tattempt\tsha256\n' > provenance.tsv
           for name in "${scenes[@]}"; do
             test -s "$name.png" || { echo "::error::缺少场景 $name"; exit 1; }
             file "$name.png" | grep -F 'PNG image data'
+            printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$name" "$(date -u -r "$name.png" +%FT%TZ)" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$(sha256sum "$name.png" | cut -d' ' -f1)" >> provenance.tsv
           done
           transitions=(
             '09-at-instruction 10-candidates' '12-quiet-ack 13-quiet' '14-history 15-history-preview'

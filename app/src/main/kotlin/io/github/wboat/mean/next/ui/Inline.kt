@@ -8,6 +8,7 @@ import android.graphics.drawable.GradientDrawable
 import android.icu.text.BreakIterator
 import android.os.SystemClock
 import android.text.InputType
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
@@ -294,6 +295,7 @@ internal class DraftInput {
 ) {
     val colors = MaterialTheme.colorScheme
     val p = s.prefs
+    val sizePx = with(LocalDensity.current) { p.size.sp.toPx() }
     val send by rememberUpdatedState(submit)
     val literal by rememberUpdatedState(onLiteral)
     val hint = stringResource(when {
@@ -349,7 +351,7 @@ internal class DraftInput {
         field.onSubmit = {}; field.onRestore = { false }; field.changed = {}
         field.compositionChanged = {}; field.lostFocus = {}
     }, update = { field ->
-        field.appearance(hint, colors.onSurface.toArgb(), colors.onSurfaceVariant.toArgb(), p.size, p.serif, if (short) 1 else 3)
+        field.appearance(hint, colors.onSurface.toArgb(), colors.onSurfaceVariant.toArgb(), sizePx, p.serif, if (short) 1 else 3)
         field.syncFromStudio(q.input)
     })
 }
@@ -390,7 +392,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
         if (!hasWindowFocus) lostFocus()
     }
 
-    fun appearance(label: String, ink: Int, muted: Int, sp: Float, serif: Boolean, lines: Int) {
+    fun appearance(label: String, ink: Int, muted: Int, sizePx: Float, serif: Boolean, lines: Int) {
         if (hint != label) hint = label
         if (currentHintTextColor != muted) setHintTextColor(muted)
         if (currentTextColor != ink || lastSize < 0) {
@@ -402,7 +404,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
         }
         val face = if (serif) page else Typeface.DEFAULT
         if (typeface != face) typeface = face
-        if (lastSize != sp) { setTextSize(sp); lastSize = sp }
+        if (lastSize != sizePx) { setTextSize(TypedValue.COMPLEX_UNIT_PX, sizePx); lastSize = sizePx }
         if (maxLines != lines) maxLines = lines
     }
 

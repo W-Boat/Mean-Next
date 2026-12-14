@@ -26,7 +26,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -166,7 +166,7 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
     filter: DraftFilter, chooseFilter: (DraftFilter) -> Unit, query: String, edit: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val context = LocalContext.current
+    val resources = LocalResources.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     fun finishSearch() {
@@ -221,14 +221,14 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
     fun receive(format: SelectionMode, uri: Uri?) {
         val request = selection
         if (!request.pending || request.mode != format) {
-            if (uri != null) s.message = context.getString(R.string.library_expired)
+            if (uri != null) s.message = resources.getString(R.string.library_expired)
             return
         }
         selection = request.finishExport()
         if (uri == null) return
         val ids = request.exportIds(format, s.heads.mapTo(hashSetOf()) { it.id })
         if (ids == null || s.route != Route.LIBRARY || s.historyId != null || s.blocked) {
-            s.message = context.getString(R.string.library_changed)
+            s.message = resources.getString(R.string.library_changed)
             return
         }
         s.exportBatch(ids, uri, format == SelectionMode.MARKDOWN)
@@ -353,16 +353,16 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
         }, onExport = { format ->
             val request = selection.beginExport(format, ordered.map { it.id })
             if (request == null) {
-                s.message = context.getString(R.string.library_changed)
+                s.message = resources.getString(R.string.library_changed)
             } else if (!s.blocked) {
                 val before = selection
                 selection = request
                 try {
-                    val name = context.getString(R.string.library_collection)
+                    val name = resources.getString(R.string.library_collection)
                     if (format == SelectionMode.MARKDOWN) markdown.launch("$name.md") else txt.launch("$name.txt")
                 } catch (_: RuntimeException) {
                     selection = before
-                    s.message = context.getString(R.string.library_no_picker)
+                    s.message = resources.getString(R.string.library_no_picker)
                 }
             }
         })
