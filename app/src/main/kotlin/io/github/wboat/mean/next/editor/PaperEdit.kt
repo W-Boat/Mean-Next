@@ -53,6 +53,8 @@ class PaperEdit(context: Context) : EditText(context) {
     var redoRequested: () -> Unit = {}
     var literalAt = false
     var literalHash = false
+    var cardAtTop = false
+        set(value) { if (field != value) { field = value; invalidate() } }
     private val noWake: () -> Unit = {}
     var wakeRequested: () -> Unit = noWake
     var hashRequested: () -> Unit = noWake
@@ -699,10 +701,25 @@ class PaperEdit(context: Context) : EditText(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        // At maximum card height only a narrow strip of the manuscript remains. Keep the
+        // native scroll offset and caret intact, omitting a cut-off preceding line if possible.
+        val lines = layout
+        val saved = if (cardAtTop && lines != null && scrollY > extendedPaddingTop && !hasSelection()) {
+            val top = scrollY - extendedPaddingTop
+            val first = lines.getLineForVertical(top)
+            if (first + 1 < lines.lineCount && top > lines.getLineTop(first) &&
+                lines.getLineBottom(first + 1) <= top + height - extendedPaddingBottom &&
+                selectionEnd >= lines.getLineStart(first + 1)) {
+                val checkpoint = canvas.save()
+                canvas.clipRect(scrollX, extendedPaddingTop + lines.getLineTop(first + 1), scrollX + width, scrollY + height)
+                checkpoint
+            } else null
+        } else null
         decoration.before(canvas)
         super.onDraw(canvas)
         decoration.after(canvas)
         caret.draw(canvas)
+        if (saved != null) canvas.restoreToCount(saved)
         gestures.menu.draw(canvas)
     }
 

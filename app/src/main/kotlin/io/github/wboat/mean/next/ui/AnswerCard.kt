@@ -40,7 +40,9 @@ import kotlin.math.abs
                                    conversation: @Composable (Modifier) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = LocalMotion.current
-    val steps = listOf(48.dp, 72.dp, room * .39f, room * .61f, room).mapIndexed { i, height ->
+    val density = LocalDensity.current
+    val middle = if (density.fontScale > 1.3f) .67f else .61f
+    val steps = listOf(48.dp, 72.dp, room * .39f, room * middle, room).mapIndexed { i, height ->
         height.coerceIn(minOf(room, if (i >= 2) 188.dp else 48.dp), room)
     }
     val step = q.cardStep
@@ -48,7 +50,6 @@ import kotlin.math.abs
     val active = !s.blocked && !q.preediting && s.question === q && !q.stale
     val scroll = remember(q) { ScrollState(q.cardScroll) }
     DisposableEffect(q) { onDispose { q.cardScroll = scroll.value } }
-    val density = LocalDensity.current
     var drag by remember(room) { mutableFloatStateOf(0f) }
     val targetHeight = (steps[step] - with(density) { drag.toDp() }).coerceIn(48.dp, room)
     val height by animateDpAsState(targetHeight, tween(if (motion && drag == 0f) 190 else 0), label = "paper-edge")
@@ -62,15 +63,17 @@ import kotlin.math.abs
     BackHandler(step > 0 && active && !s.expanded) { snap(if (step > 1) 1 else 0) }
     BackHandler(reviewing && active) { reviewing = false }
     val small = step < 2 || height < 128.dp
-    val shape = RoundedCornerShape(19.dp)
-    val line = colors.outlineVariant
-    val sheet = lerp(colors.surface, colors.surfaceVariant, if (s.prefs.dark) .78f else .47f)
+    val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+    // The contour must survive flat rendering, including when system shadows are absent.
+    val rim = colors.onSurfaceVariant.copy(alpha = if (s.prefs.dark) .52f else .48f)
+    val line = colors.onSurfaceVariant.copy(alpha = .22f)
+    val sheet = colors.surfaceVariant
     val checks = surface?.items?.count { it.kind == "check" } ?: 0
     val done = surface?.items?.count { it.kind == "check" && it.checked } ?: 0
     Column(Modifier.fillMaxWidth().height(height).testTag("answer-card")
-        .padding(horizontal = 8.dp).padding(bottom = if (step == 0) 0.dp else 8.dp)
-        .shadow(if (step == 0) 0.dp else 3.dp, shape).clip(shape)
-        .background(if (step == 0) colors.surface else sheet).then(if (step == 0) Modifier else Modifier.border(.7.dp, line, shape))
+        .padding(horizontal = 10.dp).padding(bottom = if (step == 0) 0.dp else 9.dp)
+        .shadow(if (step == 0) 0.dp else 5.dp, shape).clip(shape)
+        .background(if (step == 0) colors.surface else sheet).then(if (step == 0) Modifier else Modifier.border(1.dp, rim, shape))
         .semantics { paneTitle = caption }) {
         val label = if (small) "展开回答" else "收起回答"
         Box(Modifier.fillMaxWidth().height(minOf(height, if (step == 1) 72.dp else 57.dp))
@@ -89,9 +92,9 @@ import kotlin.math.abs
                 .clickable(enabled = active, role = Role.Button) { snap(3) }, contentAlignment = Alignment.Center) {
                 Box(Modifier.fillMaxWidth(.46f).height(3.dp).background(colors.primary.copy(.48f), CircleShape))
             } else {
-            Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(32.dp, 3.dp)
-                .background(colors.onSurfaceVariant.copy(.30f), CircleShape))
-            Row(Modifier.fillMaxSize().padding(start = 17.dp, end = 4.dp, top = 8.dp),
+            Box(Modifier.align(Alignment.TopCenter).padding(top = 9.dp).size(38.dp, 3.dp)
+                .background(colors.onSurfaceVariant.copy(.52f), CircleShape))
+            Row(Modifier.fillMaxSize().padding(start = 17.dp, end = 6.dp, top = 9.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).fillMaxHeight().testTag("card-handle").semantics {
                     customActions = listOf(CustomAccessibilityAction("向上展开") { snap(step + 1); active },
@@ -109,8 +112,8 @@ import kotlin.math.abs
                     }, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (step == 1) colors.onSurface else colors.onSurfaceVariant)
                 }
-                CardIcon(if (small || step < 4) Mark.PREVIOUS else Mark.NEXT,
-                    if (step == 4) "收至半屏" else "向上展开", active) { snap(if (step == 4) 3 else if (small) 3 else 4) }
+                CardIcon(if (step == 4) Mark.HALF else Mark.PREVIOUS,
+                    if (step == 4) "收至半屏" else "向上展开", active) { snap(if (step == 4 || small) 3 else 4) }
                 CardIcon(Mark.CLOSE, "关闭回答", active) { s.dismissQuestion() }
             }
             }
@@ -120,7 +123,7 @@ import kotlin.math.abs
                 conversation(Modifier.weight(1f).padding(horizontal = 16.dp))
             } else {
                 val reviewScroll = rememberScrollState()
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(if (reviewing) reviewScroll else scroll)
+                Column(Modifier.fillMaxWidth().weight(1f).padding(bottom = 6.dp).verticalScroll(if (reviewing) reviewScroll else scroll)
                     .padding(horizontal = 17.dp)) {
                     if (reviewing) {
                         AnswerOptions(s, q, motion, active, initiallyOpen = true) {
@@ -180,7 +183,7 @@ import kotlin.math.abs
                 fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
             "heading" -> Text(item.text, Modifier.padding(vertical = 4.dp).semantics { heading() },
                 fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
-            "divider" -> HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = .5.dp, color = colors.outlineVariant)
+            "divider" -> HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = .5.dp, color = colors.onSurfaceVariant.copy(.22f))
             "check" -> Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("card-check-$index")
                 .toggleable(item.checked, enabled = enabled, role = Role.Checkbox) { checked ->
                     change(surface.copy(items = surface.items.toMutableList().apply { set(index, item.copy(checked = checked)) }))

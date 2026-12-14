@@ -92,6 +92,7 @@
     <string name="glyph_pause">暂停</string>
     <string name="glyph_follow">追问</string>
     <string name="glyph_exit">退出</string>
+    <string name="glyph_half">收至半屏</string>
 
     <string name="inline_write">写入正文</string>
     <string name="inline_replace">替换原句</string>
@@ -148,7 +149,6 @@
     <string name="inline_no_auto">仅限本次，不会自动追问。</string>
     <string name="inline_quoted">引用原句</string>
     <string name="inline_unquoted">未引用原句</string>
-    <string name="inline_remove_quote">移除引用</string>
     <string name="inline_carry">承接所选回答</string>
     <string name="inline_discussion">讨论</string>
     <string name="inline_imitate">仿写</string>

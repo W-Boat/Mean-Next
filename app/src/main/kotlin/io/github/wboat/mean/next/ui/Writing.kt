@@ -307,6 +307,7 @@ private class PaperHost {
                             val unavailable = s.blocked || desk.isNotEmpty() || !m.hasCompleteUtf16 || kotlin.math.abs(m.start - m.end) > 16384
                             view.literalAt = p.literalAt || unavailable
                             view.literalHash = p.literalHash || unavailable
+                            view.cardAtTop = docked && q?.cardStep == 4
                             view.appearance(colors.onSurface.toArgb(), colors.surface.toArgb(), colors.primary.toArgb(),
                                 p.size, p.spacing, p.breathe, p.motion, p.serif, with(density) { p.size.sp.toPx() })
                             view.configureInput(p, s.markdown)

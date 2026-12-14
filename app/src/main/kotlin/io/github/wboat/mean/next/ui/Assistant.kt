@@ -13,7 +13,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
@@ -130,14 +129,10 @@ internal fun requestSummary(s: Studio, q: Question): String {
                 if (s.privatePaper || p.mode == 0) stringResource(R.string.inline_no_auto) else "")
         }
         if (!q.quietOnly && q.quote.isNotBlank()) {
-            FlowRow(Modifier.fillMaxWidth()) {
-                Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-                    InlineNote(stringResource(if (q.includeQuote) R.string.inline_quoted else R.string.inline_unquoted))
-                }
-                if (!q.rewrite) InlineAction(stringResource(if (q.includeQuote) R.string.inline_remove_quote else R.string.glyph_quote),
-                    accented = true, mark = if (q.includeQuote) Mark.MINUS else Mark.QUOTE) {
-                    modify { q.includeQuote = !q.includeQuote }
-                }
+            if (q.rewrite) Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                InlineNote(stringResource(if (q.includeQuote) R.string.inline_quoted else R.string.inline_unquoted))
+            } else ToggleRow(stringResource(R.string.inline_quoted), q.includeQuote, enabled = !s.blocked) { value ->
+                modify { q.includeQuote = value }
             }
             if (q.includeQuote) Text(q.quote, style = passageStyle(s), color = MaterialTheme.colorScheme.onSurface)
         }
