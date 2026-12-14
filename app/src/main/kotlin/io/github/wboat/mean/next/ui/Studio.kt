@@ -751,9 +751,9 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         if (rewrite && target.text.isBlank()) { message = "先选中要改写的句子。"; return }
         val near = if ((typed || quick) && target.text.isEmpty() && sensing) m.nearby(401).let { line ->
             val recent = line.trimEnd()
-            val sentence = lastSentence(recent).ifEmpty {
-                recent.substring(recent.indexOfLast { it in "。！？!?" } + 1).trim()
-            }
+            // Include a closing quote and clustered punctuation with the sentence on their left.
+            val core = recent.trimEnd { it in "。！？!?…．.\"'”’）》】」』〕〉)" }
+            val sentence = recent.substring(core.indexOfLast { it in "。！？!?" } + 1).trim()
             sentence.takeIf { it.length <= 400 && (line.length < 401 || sentence.length < recent.length) }.orEmpty()
         } else ""
         val q = Question(target, rewrite, target.text.ifEmpty { near }, typed = typed,

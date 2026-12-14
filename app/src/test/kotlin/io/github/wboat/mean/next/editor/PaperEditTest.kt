@@ -214,6 +214,7 @@ class PaperEditTest {
     @GraphicsMode(GraphicsMode.Mode.NATIVE)
     @Test fun temporarySpaceAddsHeightOnlyBelowTheWrappedAnchorAndPreservesPreedit() {
         val view = editor()
+        view.layoutParams = android.view.ViewGroup.LayoutParams(180, 420)
         val value = "正文与折行".repeat(30) + "\n第二段"
         view.load(value, 0, 0)
         fun measure() {

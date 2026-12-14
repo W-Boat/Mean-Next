@@ -30,11 +30,13 @@ import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PaperMarkupTest {
     private val ai = Color.rgb(12, 111, 168)
     private val muted = Color.rgb(128, 133, 136)
 
     private fun editor(source: String) = EditText(ApplicationProvider.getApplicationContext()).apply {
+        layoutParams = android.view.ViewGroup.LayoutParams(720, 600)
         setTextColor(Color.BLACK)
         setBackgroundColor(Color.WHITE)
         setPadding(0, 0, 0, 0)
@@ -46,6 +48,7 @@ class PaperMarkupTest {
     }
 
     private fun EditText.sizePaper(height: Int = 600) {
+        layoutParams.height = height
         measure(View.MeasureSpec.makeMeasureSpec(720, View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(height, View.MeasureSpec.EXACTLY))
         layout(0, 0, 720, height)
