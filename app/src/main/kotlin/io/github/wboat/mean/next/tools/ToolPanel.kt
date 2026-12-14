@@ -1,13 +1,14 @@
 package io.github.wboat.mean.next.tools
 
+import android.widget.Toast
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -17,25 +18,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.ui.Glyph
+import io.github.wboat.mean.next.ui.IconCommand
 import io.github.wboat.mean.next.ui.Mark
 import io.github.wboat.mean.next.ui.Studio
 import kotlin.math.abs
 
-internal enum class Shelf(val label: Int) {
-    EDIT(R.string.tool_edit), SYMBOLS(R.string.tool_symbols), MARKDOWN(R.string.tool_markdown),
-    TEMPLATES(R.string.tool_templates), PINS(R.string.tool_pins),
+internal enum class Shelf(val label: Int, val mark: Mark) {
+    EDIT(R.string.tool_edit, Mark.EDIT), SYMBOLS(R.string.tool_symbols, Mark.SYMBOL),
+    MARKDOWN(R.string.tool_markdown, Mark.FORMAT), TEMPLATES(R.string.tool_templates, Mark.TEMPLATE),
+    PINS(R.string.tool_pins, Mark.PIN),
 }
 
 internal class PanelState(val grids: Map<Shelf, LazyGridState>) {
@@ -64,25 +66,17 @@ internal class ToolButtons(
     else -> label
 }
 
-@Composable internal fun ToolKey.Face(tint: Color, ime: Boolean = false, compact: Boolean = false) {
-    val title = titleText(ime)
+@Composable internal fun ToolKey.Face(tint: Color, ime: Boolean = false) {
     val icon = if (command == Command.KEYBOARD && ime) Mark.HIDE_KEYBOARD else mark
     when {
         symbol -> Text(if (label.isBlank()) stringResource(if (label == "\n") R.string.tool_return else R.string.tool_space_key) else label,
             color = tint, fontSize = if (label.isBlank()) 14.sp else 20.sp, maxLines = 1)
         template -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Glyph(Mark.TEMPLATE, MaterialTheme.colorScheme.primary, Modifier.size(16.dp))
-            Text(title, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+            Text(label, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
         }
-        icon == null -> Text(title, fontSize = (22 - left.length).sp, fontWeight = FontWeight.Bold, color = tint, maxLines = 1)
-        else -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Glyph(icon, tint, Modifier.size(if (compact) 21.dp else 20.dp))
-            if (!compact) Text(title, fontSize = 12.sp, lineHeight = 16.sp, color = tint,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-                fontWeight = if (icon == Mark.BOLD) FontWeight.Bold else FontWeight.Normal,
-                fontStyle = if (icon == Mark.ITALIC) FontStyle.Italic else FontStyle.Normal,
-                textDecoration = if (icon == Mark.STRIKE) TextDecoration.LineThrough else null)
-        }
+        icon == null -> Text(titleText(ime), fontSize = (22 - left.length).sp, fontWeight = FontWeight.Bold, color = tint, maxLines = 1)
+        else -> Glyph(icon, tint, Modifier.size(22.dp))
     }
 }
 
@@ -101,7 +95,11 @@ internal class ToolButtons(
     }
     val pinState = stringResource(if (pinned) R.string.tool_pinned else R.string.tool_unpinned)
     val pinAction = stringResource(if (pinned) R.string.tool_unpin else R.string.tool_pin)
-    val modifier = if (compact) Modifier.widthIn(48.dp, 112.dp).height(48.dp) else Modifier.fillMaxWidth().heightIn(min = 52.dp)
+    val modifier = if (compact) Modifier.widthIn(48.dp, 112.dp).height(48.dp) else Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    if (fixed) {
+        IconCommand(Mark.UNDO, title, modifier.testTag(tag).semantics { stateDescription = pinState }, enabled = active) { use(item) }
+        return
+    }
     val tint = when {
         !active -> colors.onSurface.copy(.34f)
         item.symbol && item.label in s.suggestions -> colors.primary
@@ -114,12 +112,11 @@ internal class ToolButtons(
             contentDescription = title
             stateDescription = pinState
             if (!active) disabled()
-        }.combinedClickable(enabled = !s.blocked && (!fixed || active), role = Role.Button,
-            onLongClickLabel = if (fixed) null else pinAction,
-            onLongClick = if (fixed) null else ({ pin(item) }), onClick = { use(item) })
+        }.combinedClickable(enabled = !s.blocked, role = Role.Button, onLongClickLabel = pinAction,
+            onLongClick = { pin(item) }, onClick = { use(item) })
         .then(if (joystick && active) Modifier.cursorDrag(host, extend) else Modifier)
         .padding(horizontal = 3.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
-        item.Face(tint, ime, compact)
+        item.Face(tint, ime)
         if (number >= 0) Text(stringResource(R.string.tool_digit, (number + 1) % 10), Modifier.align(Alignment.TopEnd),
             fontSize = 11.sp, lineHeight = 13.sp, color = colors.primary, fontWeight = FontWeight.Bold)
     }
@@ -172,7 +169,7 @@ private fun Modifier.cursorDrag(host: ToolHost, extend: Boolean) = pointerInput(
 
 private val common = listOf(Command.COPY, Command.PASTE, Command.REDO, Command.FIND,
     Command.LEFT, Command.RIGHT, Command.EXTEND_LEFT, Command.EXTEND_RIGHT,
-    Command.DRAG, Command.UNDO, Command.ALL, Command.PARAGRAPH, Command.COLLAPSE,
+    Command.UNDO, Command.DRAG, Command.ALL, Command.PARAGRAPH, Command.COLLAPSE,
     Command.LINE_START, Command.LINE_END, Command.FIRST, Command.LAST, Command.RAISE, Command.LOWER,
     Command.INDENT, Command.OUTDENT, Command.FORMAT, Command.KEYBOARD, Command.DELETE).map { editing[it.ordinal] }
 
@@ -185,34 +182,29 @@ private val common = listOf(Command.COPY, Command.PASTE, Command.REDO, Command.F
     val colors = MaterialTheme.colorScheme
     val grid = panel.grids.getValue(shelf)
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
-    val unit = when (shelf) { Shelf.SYMBOLS -> 49.dp; Shelf.MARKDOWN -> 60.dp; else -> 64.dp }
+    val context = LocalContext.current
+    val unit = when (shelf) { Shelf.SYMBOLS -> 49.dp * scale; Shelf.MARKDOWN -> 60.dp * scale; else -> 64.dp }
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceAround) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()).selectableGroup(), horizontalArrangement = Arrangement.SpaceAround) {
                 for (tab in Shelf.entries) {
                     val active = tab == shelf
-                    Box(Modifier.testTag("tool-tab-${tab.name}").semantics { selected = active }
-                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Tab) { panel.shelf = tab },
+                    val label = stringResource(tab.label)
+                    Box(Modifier.testTag("tool-tab-${tab.name}").semantics { selected = active; contentDescription = label }
+                        .size(48.dp).combinedClickable(role = Role.Tab, onClick = { panel.shelf = tab },
+                            onLongClick = { Toast.makeText(context, label, Toast.LENGTH_SHORT).show() }),
                         contentAlignment = Alignment.Center) {
-                        Text(stringResource(tab.label), Modifier.padding(horizontal = 8.dp, vertical = 10.dp), fontSize = 15.sp,
-                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (active) colors.onSurface else colors.onSurfaceVariant)
+                        Glyph(tab.mark, if (active) colors.onSurface else colors.onSurfaceVariant, Modifier.size(22.dp))
                         if (active) Box(Modifier.align(Alignment.BottomCenter).width(22.dp).height(2.dp)
                             .background(colors.onSurface, RoundedCornerShape(1.dp)))
                     }
                 }
             }
-            if (collapse != null) {
-                val label = stringResource(R.string.tool_close)
-                Box(Modifier.size(48.dp).testTag("more").semantics { contentDescription = label }
-                    .clickable(role = Role.Button, onClick = collapse), contentAlignment = Alignment.Center) {
-                    Glyph(Mark.NEXT, colors.onSurfaceVariant, Modifier.size(18.dp))
-                }
-            }
+            if (collapse != null) IconCommand(Mark.NEXT, stringResource(R.string.tool_close), Modifier.testTag("more"), onClick = collapse)
         }
         Spacer(Modifier.height(8.dp))
         key(shelf) {
-            LazyVerticalGrid(GridCells.Adaptive(unit * scale), Modifier.weight(1f).testTag("tool-grid-${shelf.name}"),
+            LazyVerticalGrid(GridCells.Adaptive(unit), Modifier.weight(1f).testTag("tool-grid-${shelf.name}"),
                 state = grid, contentPadding = PaddingValues(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 when (shelf) {
                     Shelf.PINS -> item("manage", span = { GridItemSpan(maxLineSpan) }, contentType = "pins") {
@@ -220,7 +212,7 @@ private val common = listOf(Command.COPY, Command.PASTE, Command.REDO, Command.F
                     }
                     Shelf.TEMPLATES -> {
                         item("create", span = { GridItemSpan(maxLineSpan) }, contentType = "create") {
-                            Action(stringResource(R.string.tool_create), Modifier.testTag("template-new").fillMaxWidth(), primary = true) { edit(null) }
+                            IconCommand(Mark.ADD, stringResource(R.string.tool_create), Modifier.testTag("template-new").fillMaxWidth(), primary = true) { edit(null) }
                         }
                         itemsIndexed(tools.templates, key = { _, item -> item.id }, span = { _, _ -> GridItemSpan(maxLineSpan) },
                             contentType = { _, _ -> "template" }) { index, item ->
@@ -235,23 +227,16 @@ private val common = listOf(Command.COPY, Command.PASTE, Command.REDO, Command.F
                             else -> common
                         }
                         if (shelf == Shelf.EDIT) item("quick", contentType = "quick") {
-                            Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("ask-last")
-                                .clip(RoundedCornerShape(10.dp)).combinedClickable(enabled = !buttons.s.blocked,
-                                    role = Role.Button, onClick = quick), contentAlignment = Alignment.Center) {
-                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Glyph(Mark.PARTNER, colors.onSurface, Modifier.size(21.dp))
-                                    Text(stringResource(R.string.tool_quick), color = colors.primary, fontSize = 12.sp, lineHeight = 17.sp)
-                                }
-                            }
+                            IconCommand(Mark.PARTNER, stringResource(R.string.tool_quick), Modifier.fillMaxWidth().testTag("ask-last"),
+                                enabled = !buttons.s.blocked, primary = true, onClick = quick)
                         }
                         items(keys, key = { it.id }, contentType = { it.id.first() }, span = {
                             GridItemSpan(if (it.command == Command.DRAG) minOf(maxLineSpan, 3) else 1)
                         }) { item ->
                             if (item.command == Command.DRAG) Row(verticalAlignment = Alignment.CenterVertically) {
                                 Box(Modifier.weight(1f)) { buttons.Key(item) }
-                                Action(stringResource(R.string.tool_extend), Modifier.semantics { selected = buttons.extend }
-                                    .testTag("tool-extend").then(if (buttons.extend) Modifier.background(colors.primary.copy(.1f), RoundedCornerShape(10.dp)) else Modifier),
-                                    primary = buttons.extend, onClick = toggleExtend)
+                                IconCommand(Mark.SELECT, stringResource(R.string.tool_extend), Modifier.width(64.dp).testTag("tool-extend"),
+                                    selected = buttons.extend, primary = buttons.extend, onClick = toggleExtend)
                             } else buttons.Key(item)
                         }
                         item("help", span = { GridItemSpan(maxLineSpan) }, contentType = "help") {

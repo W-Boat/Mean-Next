@@ -9,6 +9,10 @@ import android.text.Spanned
 import android.text.style.BackgroundColorSpan
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -133,16 +137,39 @@ internal class DeskHost(private val current: () -> PaperEdit?, private val deliv
     }
 }
 
-@Composable private fun DeskItem(icon: Mark, title: Int, tag: String, enabled: Boolean = true,
-    checked: Boolean = false, action: () -> Unit) {
+@Composable private fun DeskItem(icon: Mark, title: Int, tag: String, enabled: Boolean = true, action: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val ink = when { checked -> colors.primary; enabled -> colors.onSurface; else -> colors.onSurfaceVariant }
-    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag).semantics { if (checked) selected = true }
+    val ink = if (enabled) colors.onSurface else colors.onSurfaceVariant
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag(tag)
         .clickable(enabled = enabled, role = Role.Button, onClick = action).padding(horizontal = 12.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Glyph(icon, ink, Modifier.size(20.dp))
         Text(stringResource(title), Modifier.weight(1f), color = ink, fontSize = 15.sp, lineHeight = 21.sp)
-        if (checked) Glyph(Mark.CHECK, ink, Modifier.size(16.dp))
+    }
+}
+
+@Composable private fun FormatChoices(s: Studio) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp).selectableGroup()
+        .background(colors.surfaceVariant, RoundedCornerShape(16.dp)).padding(4.dp)) {
+        listOf(R.string.desk_inherit, R.string.desk_plain, R.string.desk_md).forEachIndexed { i, title ->
+            val active = s.format == i - 1
+            val ink = if (active) colors.onSecondaryContainer else colors.onSurface
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("format-$i")
+                .background(if (active) colors.secondaryContainer else colors.surfaceVariant, RoundedCornerShape(12.dp))
+                .selectable(active, role = Role.RadioButton) { s.changeFormat(i - 1); s.closeDesk() }
+                .padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(title), Modifier.weight(1f), color = ink, fontSize = 15.sp, lineHeight = 21.sp)
+                if (active) Glyph(Mark.CHECK, ink, Modifier.size(20.dp))
+            }
+        }
+    }
+}
+
+@Composable private fun ExportRow(format: Int, label: Int, tag: String, export: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(format), Modifier.weight(1f), fontSize = 15.sp, lineHeight = 21.sp)
+        IconCommand(Mark.EXPORT, stringResource(label), Modifier.testTag(tag), onClick = export)
     }
 }
 
@@ -164,6 +191,14 @@ internal class DeskHost(private val current: () -> PaperEdit?, private val deliv
                 "export" -> R.string.desk_export
                 else -> R.string.desk_more
             }), Modifier.weight(1f).semantics { heading() }, fontSize = 16.sp)
+            if (mode == "more") {
+                IconCommand(Mark.COPY, stringResource(if (s.hasSelection) R.string.desk_copy_part else R.string.desk_copy),
+                    Modifier.testTag("desk-copy"), enabled = m.length > 0) { if (s.copyText()) s.closeDesk() }
+                IconCommand(Mark.REDO, stringResource(R.string.desk_redo), Modifier.testTag("desk-redo"), enabled = s.canRedo) {
+                    s.closeDesk()
+                    s.redo()?.let { s.deskHost?.apply(it) }
+                }
+            }
             IconAction(Mark.CLOSE, stringResource(R.string.desk_close)) { s.closeDesk() }
         }
         key(mode) {
@@ -189,22 +224,21 @@ internal class DeskHost(private val current: () -> PaperEdit?, private val deliv
                         if (item.text.length > 262144 || kotlin.math.abs(item.b-item.a) > 262144)
                             Text(stringResource(R.string.desk_recover_only), Modifier.padding(horizontal = 12.dp), color = colors.error)
                         s.deskError?.let { Text(it, color = colors.error) }
-                        DeskItem(Mark.PASTE, R.string.desk_original, "paste-original", !s.deskBusy) { s.confirmPaste(false) }
-                        DeskItem(Mark.FORMAT, R.string.desk_clean, "paste-clean", !s.deskBusy) { s.confirmPaste(true) }
-                    }
-                    "type" -> listOf(R.string.desk_inherit, R.string.desk_plain, R.string.desk_md).forEachIndexed { i, title ->
-                        DeskItem(Mark.FORMAT, title, "format-$i", checked = s.format == i - 1) {
-                            s.changeFormat(i - 1); s.closeDesk()
+                        Row(Modifier.align(Alignment.End), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            IconCommand(Mark.PASTE, stringResource(R.string.desk_original), Modifier.testTag("paste-original"),
+                                enabled = !s.deskBusy, primary = true) { s.confirmPaste(false) }
+                            IconCommand(Mark.FORMAT, stringResource(R.string.desk_clean), Modifier.testTag("paste-clean"),
+                                enabled = !s.deskBusy) { s.confirmPaste(true) }
                         }
                     }
+                    "type" -> FormatChoices(s)
                     "export" -> {
                         var selected by remember { mutableStateOf(false) }
-                        if (s.hasSelection) Row(verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(selected, { selected = it })
-                            Text(stringResource(R.string.desk_export_selection))
+                        if (s.hasSelection) Column(Modifier.padding(horizontal = 12.dp)) {
+                            ToggleRow(stringResource(R.string.desk_export_selection), selected) { selected = it }
                         }
-                        DeskItem(Mark.EXPORT, R.string.desk_txt_export, "export-txt") { export(false, selected) }
-                        DeskItem(Mark.EXPORT, R.string.desk_md_export, "export-md") { export(true, selected) }
+                        ExportRow(R.string.desk_plain, R.string.desk_txt_export, "export-txt") { export(false, selected) }
+                        ExportRow(R.string.desk_md, R.string.desk_md_export, "export-md") { export(true, selected) }
                     }
                     else -> {
                         val items = listOf<@Composable () -> Unit>(
@@ -216,10 +250,15 @@ internal class DeskHost(private val current: () -> PaperEdit?, private val deliv
                             { DeskItem(Mark.EXPORT, R.string.desk_export, "desk-export", m.length > 0) { s.openDesk("export") } },
                             { DeskItem(Mark.EDIT, R.string.desk_format, "desk-format") { s.openDesk("format") } },
                             { DeskItem(Mark.PAPER, R.string.desk_settings, "desk-paper") { hide(); s.settings(false) } },
-                            { DeskItem(Mark.COPY, if (s.hasSelection) R.string.desk_copy_part else R.string.desk_copy, "desk-copy", m.length > 0) { if (s.copyText()) s.closeDesk() } },
                             { DeskItem(Mark.PARTNER, R.string.desk_partner, "desk-partner") { hide(); s.closeDesk(); s.partner() } },
-                            { DeskItem(Mark.REDO, R.string.desk_redo, "desk-redo", s.canRedo) { s.closeDesk(); s.redo()?.let { s.deskHost?.apply(it) } } },
-                            { DeskItem(Mark.LOCK, R.string.desk_private, "desk-private", checked = s.privatePaper) { s.setPrivate(!s.privatePaper) } },
+                            {
+                                Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("desk-private")
+                                    .toggleable(s.privatePaper, role = Role.Switch, onValueChange = s::setPrivate)
+                                    .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(stringResource(R.string.desk_private), Modifier.weight(1f), fontSize = 15.sp, lineHeight = 21.sp)
+                                    Switch(s.privatePaper, null)
+                                }
+                            },
                         )
                         val columns = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) 1 else 2
                         items.chunked(columns).forEach { cells -> Row(Modifier.fillMaxWidth()) {

@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,7 +28,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
-import io.github.wboat.mean.next.ui.Glyph
+import io.github.wboat.mean.next.ui.IconCommand
 import io.github.wboat.mean.next.ui.Mark
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -35,6 +37,27 @@ import io.github.wboat.mean.next.R
 import kotlin.math.abs
 
 private data class Drop(val second: Boolean, val index: Int)
+
+@Composable internal fun ToolSegments(
+    labels: List<Int>, current: Int, tagPrefix: String, choose: (Int) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(8.dp)
+    Row(Modifier.selectableGroup().background(colors.surfaceVariant, RoundedCornerShape(9.dp)),
+        verticalAlignment = Alignment.CenterVertically) {
+        labels.forEachIndexed { value, title ->
+            val chosen = value == current
+            Box(Modifier.testTag("$tagPrefix-$value").sizeIn(minWidth = 52.dp, minHeight = 48.dp)
+                .selectable(selected = chosen, role = Role.RadioButton) { choose(value) }
+                .padding(4.dp).then(if (chosen) Modifier.background(colors.surface, shape)
+                    .border(.5.dp, colors.outlineVariant, shape) else Modifier), contentAlignment = Alignment.Center) {
+                Text(stringResource(title), Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 13.sp,
+                    color = if (chosen) colors.onSurface else colors.onSurfaceVariant,
+                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
+    }
+}
 
 /** Keep both rows in one grid item, so their origins stay exactly one key-height apart. */
 @Composable internal fun PinEditor(tools: Toolbox, rows: Int, count: Int, save: (Toolbox, Int) -> Boolean) {
@@ -100,7 +123,7 @@ private data class Drop(val second: Boolean, val index: Int)
                             }
                         }.padding(4.dp).background(shade, shape)
                         .then(if (selected) Modifier.border(1.dp, colors.primary.copy(.55f), shape) else Modifier), contentAlignment = Alignment.Center) {
-                        item.Face(if (selected) colors.primary else colors.onSurface, compact = true)
+                        item.Face(if (selected) colors.primary else colors.onSurface)
                     }
                 }
                 if (keys.isEmpty() || hover == keys.size) item("empty", contentType = "drop") {
@@ -116,26 +139,15 @@ private data class Drop(val second: Boolean, val index: Int)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.tool_strip), fontSize = 14.sp, fontWeight = FontWeight.Medium,
                 modifier = Modifier.padding(end = 12.dp))
-            Box(Modifier.weight(1f)) {
-                Row(Modifier.horizontalScroll(rememberScrollState()).background(colors.surfaceVariant, RoundedCornerShape(9.dp))
-                    .height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-                    listOf(R.string.tool_off, R.string.tool_one, R.string.tool_two).forEachIndexed { value, title ->
-                        val chosen = value == count
-                        Box(Modifier.testTag("tool-rows-$value").semantics { selected = chosen }
-                            .sizeIn(minWidth = 52.dp, minHeight = 48.dp).clickable(role = Role.RadioButton) { save(tools, value) }
-                            .padding(4.dp).then(if (chosen) Modifier.background(colors.surface, shape)
-                                .border(.5.dp, colors.outlineVariant, shape) else Modifier), contentAlignment = Alignment.Center) {
-                            Text(stringResource(title), Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 13.sp,
-                                color = if (chosen) colors.onSurface else colors.onSurfaceVariant,
-                                fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)
-                        }
-                    }
+            Box(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
+                ToolSegments(listOf(R.string.tool_off, R.string.tool_one, R.string.tool_two), count, "tool-rows") {
+                    save(tools, it)
                 }
             }
-            val reset = stringResource(R.string.tool_reset)
-            Box(Modifier.size(48.dp).semantics { contentDescription = reset }.clickable(role = Role.Button) {
-                picked = null; store(Toolbox(templates = tools.templates))
-            }, contentAlignment = Alignment.Center) { Glyph(Mark.RETRY, colors.onSurfaceVariant, Modifier.size(18.dp)) }
+            IconCommand(Mark.RETRY, stringResource(R.string.tool_reset)) {
+                picked = null
+                store(Toolbox(templates = tools.templates))
+            }
         }
         Spacer(Modifier.height(12.dp))
         line(false, first)
@@ -149,20 +161,13 @@ private data class Drop(val second: Boolean, val index: Int)
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                 Text(key.titleText(), Modifier.widthIn(min = 82.dp, max = 110.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                     fontWeight = FontWeight.Medium, fontSize = 14.sp, color = colors.onSurface)
-                @Composable fun move(mark: Mark, label: Int, enabled: Boolean = true, action: () -> Unit) {
-                    val name = stringResource(label)
-                    Box(Modifier.size(48.dp).semantics { contentDescription = name }
-                        .clickable(enabled = enabled, role = Role.Button, onClick = action), contentAlignment = Alignment.Center) {
-                        Glyph(mark, if (enabled) colors.onSurface else colors.onSurface.copy(.3f), Modifier.size(19.dp))
-                    }
-                }
-                move(Mark.LEFT, R.string.tool_before, i > 0) { store(tools.place(key, lower, i - 1)) }
-                move(Mark.RIGHT, R.string.tool_after, i < group.lastIndex) { store(tools.place(key, lower, i + 1)) }
-                move(if (lower) Mark.RAISE else Mark.LOWER, if (lower) R.string.tool_to_one else R.string.tool_to_two) {
+                IconCommand(Mark.LEFT, stringResource(R.string.tool_before), enabled = i > 0) { store(tools.place(key, lower, i - 1)) }
+                IconCommand(Mark.RIGHT, stringResource(R.string.tool_after), enabled = i < group.lastIndex) { store(tools.place(key, lower, i + 1)) }
+                IconCommand(if (lower) Mark.RAISE else Mark.LOWER, stringResource(if (lower) R.string.tool_to_one else R.string.tool_to_two)) {
                     store(tools.place(key, !lower, tools.row(!lower).size))
                 }
                 Spacer(Modifier.width(12.dp))
-                move(Mark.DELETE, R.string.tool_remove) { picked = null; store(tools.toggle(key)) }
+                IconCommand(Mark.UNPIN, stringResource(R.string.tool_remove)) { picked = null; store(tools.toggle(key)) }
             }
         } else Text(stringResource(when {
             count == 0 -> R.string.tool_hidden

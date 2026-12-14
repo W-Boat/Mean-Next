@@ -15,6 +15,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
@@ -26,9 +27,10 @@ import io.github.wboat.mean.next.editor.PaperEdit
 import io.github.wboat.mean.next.markup.decorate
 import io.github.wboat.mean.next.store.Preferences
 import io.github.wboat.mean.next.text.InkRange
+import io.github.wboat.mean.next.ui.IconCommand
+import io.github.wboat.mean.next.ui.Mark
 import io.github.wboat.mean.next.ui.NextTheme
 import io.github.wboat.mean.next.ui.SectionTitle
-import io.github.wboat.mean.next.ui.TextButton
 import io.github.wboat.mean.next.ui.ToggleRow
 
 @Composable
@@ -236,17 +238,15 @@ private fun Adjust(title: String, value: Int, range: IntRange, format: Int, enab
     val reading = stringResource(format, value)
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        TextButton(onClick = { select(maxOf(range.first, value - step)) }, enabled = enabled && value > range.first,
-            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = less }) {
-            Text("−", style = MaterialTheme.typography.titleLarge)
+        IconCommand(Mark.MINUS, less, enabled = enabled && value > range.first) {
+            select(maxOf(range.first, value - step))
         }
         Box(Modifier.widthIn(min = 56.dp), contentAlignment = Alignment.Center) {
             Text(reading, Modifier.semantics { liveRegion = LiveRegionMode.Polite; contentDescription = "$title $reading" },
                 style = MaterialTheme.typography.titleMedium)
         }
-        TextButton(onClick = { select(minOf(range.last, value + step)) }, enabled = enabled && value < range.last,
-            modifier = Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics { contentDescription = more }) {
-            Text("+", style = MaterialTheme.typography.titleLarge)
+        IconCommand(Mark.ADD, more, enabled = enabled && value < range.last) {
+            select(minOf(range.last, value + step))
         }
     }
 }
@@ -264,16 +264,15 @@ internal fun <T> Options(
 ) {
     val colors = MaterialTheme.colorScheme
     Text(title, Modifier.padding(top = 14.dp, bottom = 2.dp), style = MaterialTheme.typography.bodyLarge)
-    FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    FlowRow(Modifier.selectableGroup().background(colors.surfaceVariant, RoundedCornerShape(15.dp)).padding(3.dp)) {
         for (choice in choices) {
             val selected = value == choice
             val text = label(choice)
             Box(
-                Modifier.selectable(selected, enabled, Role.RadioButton) { select(choice) }
+                Modifier.background(if (selected) colors.secondaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
+                    .selectable(selected, enabled, Role.RadioButton) { select(choice) }
                     .semantics { contentDescription = "$title $text" }
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                    .padding(vertical = 6.dp)
-                    .then(if (selected) Modifier.background(colors.secondaryContainer, RoundedCornerShape(12.dp)) else Modifier)
                     .padding(horizontal = 12.dp, vertical = 7.dp),
                 contentAlignment = Alignment.Center,
             ) {

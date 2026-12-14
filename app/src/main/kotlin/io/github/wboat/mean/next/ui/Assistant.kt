@@ -10,6 +10,9 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,20 +61,10 @@ internal val Question.readyToSend: Boolean
 
 @Composable internal fun InlineAction(
     label: String, modifier: Modifier = Modifier, enabled: Boolean = true, accented: Boolean = false,
-    mark: Mark? = null,
+    mark: Mark,
     click: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val ink = if (accented) colors.primary else colors.onSurfaceVariant
-    Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-        .clickable(enabled = enabled, role = Role.Button, onClick = click)
-        .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
-        val tone = if (enabled) ink else ink.copy(alpha = .46f)
-        if (mark != null) Glyph(mark, tone, Modifier.size(20.dp))
-        Text(label, color = tone, fontSize = 14.sp, lineHeight = 21.sp,
-            fontWeight = if (accented) FontWeight.SemiBold else FontWeight.Normal)
-    }
+    IconCommand(mark, label, modifier, enabled, primary = accented, onClick = click)
 }
 
 @Composable internal fun InlineNote(value: String, error: Boolean = false) {
@@ -141,7 +134,8 @@ internal fun requestSummary(s: Studio, q: Question): String {
                 Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
                     InlineNote(stringResource(if (q.includeQuote) R.string.inline_quoted else R.string.inline_unquoted))
                 }
-                if (!q.rewrite) InlineAction(stringResource(if (q.includeQuote) R.string.inline_remove_quote else R.string.glyph_quote), accented = true) {
+                if (!q.rewrite) InlineAction(stringResource(if (q.includeQuote) R.string.inline_remove_quote else R.string.glyph_quote),
+                    accented = true, mark = if (q.includeQuote) Mark.MINUS else Mark.QUOTE) {
                     modify { q.includeQuote = !q.includeQuote }
                 }
             }
@@ -152,21 +146,15 @@ internal fun requestSummary(s: Studio, q: Question): String {
             Text(q.parent, style = passageStyle(s), color = MaterialTheme.colorScheme.primary)
         }
         if (guidance.isNotBlank()) InlineNote(guidance)
-        if (!q.rewrite) FlowRow(Modifier.fillMaxWidth()) {
-            for ((kind, label) in kinds) {
-                Choice(stringResource(label), q.kind == kind) { modify { q.kind = kind; q.error = "" } }
-            }
+        if (!q.rewrite) ChoiceStrip(kinds, q.kind) { kind ->
+            modify { q.kind = kind; q.error = "" }
         }
+        ChoiceStrip(styles, q.style) { style -> modify { q.style = style } }
         FlowRow(Modifier.fillMaxWidth()) {
-            for ((style, label) in styles) {
-                Choice(stringResource(label), q.style == style) { modify { q.style = style } }
-            }
-        }
-        FlowRow(Modifier.fillMaxWidth()) {
-            InlineAction(stringResource(R.string.inline_new_line)) { modify { draft.newLine() } }
-            if (q.literal.isNotEmpty()) InlineAction(stringResource(R.string.inline_restore, q.literal)) { modify(onLiteral) }
-            if (q.input.isNotBlank()) InlineAction(stringResource(R.string.inline_convert), Modifier.testTag("inline-convert")) { modify(onKeep) }
-            if (!q.quietOnly && p.connected) InlineAction(stringResource(R.string.inline_connection_check)) { modify { s.settings(true) } }
+            InlineAction(stringResource(R.string.inline_new_line), mark = Mark.NEWLINE) { modify { draft.newLine() } }
+            if (q.literal.isNotEmpty()) InlineAction(stringResource(R.string.inline_restore, q.literal), mark = Mark.UNDO) { modify(onLiteral) }
+            if (q.input.isNotBlank()) InlineAction(stringResource(R.string.inline_convert), Modifier.testTag("inline-convert"), mark = Mark.INSERT) { modify(onKeep) }
+            if (!q.quietOnly && p.connected) InlineAction(stringResource(R.string.inline_connection_check), mark = Mark.LINK) { modify { s.settings(true) } }
         }
     }
 }
@@ -183,21 +171,34 @@ private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.stri
     else stringResource(R.string.inline_intent, stringResource(intent), summary)
 }
 
-@Composable private fun Choice(label: String, active: Boolean, click: () -> Unit) {
+@OptIn(ExperimentalLayoutApi::class)
+@Composable private fun ChoiceStrip(values: Map<String, Int>, selected: String, select: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    InlineAction(label, Modifier.semantics { selected = active }.background(
-        if (active) colors.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(12.dp)),
-        accented = active, click = click)
+    val shape = RoundedCornerShape(9.dp)
+    FlowRow(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(12.dp)).selectableGroup(),
+        horizontalArrangement = Arrangement.SpaceEvenly) {
+        for ((key, name) in values) {
+            val chosen = selected == key
+            Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).selectable(chosen, role = Role.RadioButton) { select(key) }
+                .padding(4.dp).then(if (chosen) Modifier.background(colors.surface, shape)
+                    .border(.5.dp, colors.outlineVariant, shape) else Modifier), contentAlignment = Alignment.Center) {
+                Text(stringResource(name), Modifier.padding(horizontal = 7.dp, vertical = 6.dp), fontSize = 13.sp,
+                    lineHeight = 19.sp, color = if (chosen) colors.onSurface else colors.onSurfaceVariant,
+                    fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)
+            }
+        }
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun AnswerOptions(s: Studio, q: Question, motion: Boolean, enabled: Boolean, actions: @Composable () -> Unit) {
-    var more by remember(q) { mutableStateOf(false) }
+@Composable internal fun AnswerOptions(s: Studio, q: Question, motion: Boolean, enabled: Boolean,
+                                       initiallyOpen: Boolean = false, actions: @Composable () -> Unit) {
+    var more by remember(q) { mutableStateOf(initiallyOpen) }
     var compare by remember(q) { mutableStateOf(false) }
     var feedback by remember(q) { mutableStateOf(false) }
     val quoted = q.includeQuote && q.quote.isNotBlank()
     val canCompare = quoted || q.input.isNotBlank()
-    BackHandler(more && enabled) {
+    BackHandler(more && enabled && (!initiallyOpen || compare || feedback)) {
         when {
             feedback -> feedback = false
             compare -> compare = false
@@ -206,7 +207,7 @@ private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.stri
     }
     FlowRow(Modifier.fillMaxWidth()) {
         actions()
-        if (canCompare || s.sensing) {
+        if (!initiallyOpen && (canCompare || s.sensing)) {
             val state = stringResource(if (more) R.string.inline_more_open else R.string.inline_more_closed)
             InlineAction(stringResource(if (more) R.string.inline_hide else R.string.glyph_more),
                 Modifier.testTag("inline-more").semantics { stateDescription = state }, enabled, mark = Mark.MORE) {
@@ -243,10 +244,15 @@ private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.stri
                     if (!s.prefs.learning) InlineNote(stringResource(R.string.inline_learning_off))
                     FlowRow(Modifier.fillMaxWidth()) {
                         if (s.prefs.learning) for ((event, label) in feedbackChoices) {
-                            InlineAction(stringResource(label), enabled = active) { s.feedback(q, event) }
+                            InlineAction(stringResource(label), enabled = active, mark = when (event) {
+                                "short" -> Mark.SHORTEN
+                                "question" -> Mark.ASK
+                                "listen" -> Mark.LISTEN
+                                else -> Mark.CONTINUE
+                            }) { s.feedback(q, event) }
                         }
-                        InlineAction(stringResource(R.string.inline_no_interrupt), enabled = active) { s.feedback(q, "dismiss") }
-                        if (q.feedback.isNotBlank()) InlineAction(stringResource(R.string.inline_undo_feedback), enabled = active) { s.feedback(q, "undo") }
+                        InlineAction(stringResource(R.string.inline_no_interrupt), enabled = active, mark = Mark.MOON) { s.feedback(q, "dismiss") }
+                        if (q.feedback.isNotBlank()) InlineAction(stringResource(R.string.inline_undo_feedback), enabled = active, mark = Mark.UNDO) { s.feedback(q, "undo") }
                     }
                     if (q.feedback.isNotBlank()) Text(q.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                         fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)

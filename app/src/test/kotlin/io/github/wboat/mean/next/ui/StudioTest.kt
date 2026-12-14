@@ -505,12 +505,28 @@ class StudioTest {
             touch("card-fold"); assertEquals(1, q.cardStep); draw("63-answer-edge")
             touch("card-handle"); assertEquals(3, q.cardStep)
             touch("向上展开"); assertEquals(4, q.cardStep); draw("64-answer-full")
+            touch("回看与反馈"); node("inline-compare"); touch("card-resume")
+            q.cardStep = 0; draw("67-answer-line"); touch("card-edge"); assertEquals(3, q.cardStep)
             assertSame(q, app.question); assertEquals(passage, native.editableText.toString())
             touch("关闭回答"); assertNull(app.question)
             app.ask(false, inline = true)
             val short = requireNotNull(app.question)
             short.answer = "让车票再出现一次。"; short.complete = true
             settle(); node("inline"); assertFalse(short.docked)
+        }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h600dp-port-xhdpi")
+    fun longAnswerInLargeNightModeKeepsIconsAndOriginalTextReachable() {
+        render(handwritten(dialogue, Preferences(motion = false, dark = true)), fontScale = 1.45f) {
+            touch("ask"); touch("inline-scope"); touch("长回答")
+            val q = requireNotNull(app.question)
+            assertEquals("展开", q.style)
+            app.collapse(q); q.input = "这句应该怎么接？"
+            q.answer = "可以让他只做一个熟悉的动作。比如，他没有回答，伸手把她面前那杯茶的杯柄转向左边。"
+            q.complete = true
+            draw("68-card-night"); node("card-adopt"); node("card-fold"); node("card-text"); visible(native)
+            assertEquals(dialogue, native.editableText.toString())
         }
     }
 

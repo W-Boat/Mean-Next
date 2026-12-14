@@ -21,10 +21,11 @@ import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.store.Preferences
+import io.github.wboat.mean.next.ui.IconCommand
 import io.github.wboat.mean.next.ui.LineRow
+import io.github.wboat.mean.next.ui.Mark
 import io.github.wboat.mean.next.ui.PageBar
 import io.github.wboat.mean.next.ui.SectionTitle
-import io.github.wboat.mean.next.ui.TextButton
 import io.github.wboat.mean.next.ui.ToggleRow
 import io.github.wboat.mean.next.ui.pageMotion
 
@@ -115,7 +116,8 @@ internal fun Settings(
             key(current) {
                 if (nav.pending != null) {
                     Column(Modifier.heightIn(max = 232.dp).verticalScroll(rememberScrollState()).padding(horizontal = 22.dp)) {
-                        ConfirmAction("放弃未保存的设置？", "已立即生效的操作会保留。", "放弃修改", { nav.pending = null }) {
+                        ConfirmAction("放弃未保存的设置？", "各页未保存的修改将丢失。已立即生效的操作会保留。", "放弃修改",
+                            { nav.pending = null }, mark = Mark.UNDO) {
                             val action = nav.pending
                             nav.pending = null
                             action?.invoke()
@@ -223,17 +225,15 @@ internal fun Note(text: String, error: Boolean = false) {
 @Composable
 internal fun ConfirmAction(
     title: String, message: String, action: String, dismiss: () -> Unit,
-    destructive: Boolean = true, confirm: () -> Unit,
+    destructive: Boolean = true, mark: Mark = if (destructive) Mark.DELETE else Mark.CHECK, confirm: () -> Unit,
 ) {
     BackHandler(onBack = dismiss)
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp)) {
         Text(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.titleMedium)
         Note(message)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-            TextButton(onClick = dismiss) { Text("取消") }
-            TextButton(onClick = confirm) {
-                Text(action, color = if (destructive) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
-            }
+            IconCommand(Mark.CLOSE, "取消", onClick = dismiss)
+            IconCommand(mark, action, primary = !destructive, danger = destructive, onClick = confirm)
         }
     }
 }

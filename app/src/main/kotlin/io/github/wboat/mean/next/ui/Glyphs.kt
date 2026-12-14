@@ -135,6 +135,19 @@ private fun artwork(mark: Mark): ShapeData = when (mark) {
     Mark.CODE_BLOCK -> ShapeData(BOX + "M10 9L7 12L10 15M14 9L17 12L14 15")
     Mark.FORMULA -> ShapeData("M18.5 4C16 1 12 2 11 7L9 17C8 22 5 23 3 20M6 10H15M15 15L21 21M21 15L15 21")
     Mark.FOOTNOTE -> ShapeData("M3 6H12M3 12H12M3 20H21M17 5L19 3.5V10M16.5 10H21.5")
+    Mark.MINUS -> ShapeData("M4 12H20")
+    Mark.SYMBOL -> ShapeData("M5 6H10V11H5ZM10 11Q10 15 6 16M15 6H20V11H15ZM20 11Q20 15 16 16")
+    Mark.DATE -> ShapeData("M6 5H18Q21 5 21 8V18Q21 21 18 21H6Q3 21 3 18V8Q3 5 6 5ZM7 2V7M17 2V7M3 10H21M8 15H11")
+    Mark.SLOT -> ShapeData("M7 4H3V20H7M17 4H21V20H17M9 12H15M12 9V15")
+    Mark.UNPIN -> ShapeData("M7 3H18M16 3L17 11L20 14V15H18M8 8L7 11L4 14V15H14M12 15V22M2 2L22 22")
+    Mark.SCOPE -> ShapeData("M3 7H6M11 7H21M3 17H13M18 17H21M6 7A2.5 2.5 0 1 0 11 7A2.5 2.5 0 1 0 6 7M13 17A2.5 2.5 0 1 0 18 17A2.5 2.5 0 1 0 13 17")
+    Mark.EXIT -> ShapeData("M11 3H5Q3 3 3 5V19Q3 21 5 21H11M9 12H21M16 7L21 12L16 17")
+    Mark.NEWLINE -> ShapeData("M20 4V12Q20 15 17 15H4M9 10L4 15L9 20")
+    Mark.PAUSE -> ShapeData(fill = "M6 5H10V19H6ZM14 5H18V19H14Z")
+    Mark.LISTEN -> ShapeData("M5 11V9A7 7 0 0 1 19 9Q19 12 16 14Q14 15 13 18Q12 21 9 21Q6 21 6 18M9 9A3 3 0 0 1 15 9Q15 11 12 12Q10 13 10 15")
+    Mark.SHORTEN -> ShapeData("M3 4H21M3 10H15M3 16H10M14 17H22")
+    Mark.FOLLOW -> ShapeData("M6 3H18Q21 3 21 6V14Q21 17 18 17H11L5 21V17Q3 17 3 14V6Q3 3 6 3ZM9 10H15M12 7V13")
+    Mark.INSERT -> ShapeData("M4 3H20M4 8H14M4 13H9M4 18H8M12 17L15 20L22 12")
 }
 
 private class GlyphPainter {
@@ -190,7 +203,7 @@ internal fun drawGlyph(canvas: Canvas, mark: Mark, bounds: RectF, color: Int, ac
         }
         HorizontalDivider(Modifier.padding(vertical = 12.dp), color = colors.outlineVariant)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            verticalArrangement = Arrangement.spacedBy(9.dp)) {
             for (mark in Mark.entries) {
                 Column(Modifier.width(66.dp).testTag("glyph-${mark.name}"), horizontalAlignment = Alignment.CenterHorizontally) {
                     Glyph(mark, colors.onSurface, Modifier.padding(vertical = 9.dp))

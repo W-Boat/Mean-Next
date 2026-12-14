@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.contentDescription
@@ -15,7 +16,8 @@ import androidx.compose.ui.unit.dp
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.mind.Memo
 import io.github.wboat.mean.next.ui.Field
-import io.github.wboat.mean.next.ui.TextButton
+import io.github.wboat.mean.next.ui.IconCommand
+import io.github.wboat.mean.next.ui.Mark
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -54,7 +56,7 @@ internal fun MemoryPage(mind: CompanionMind, enabled: Boolean, sharing: Boolean,
                 if (memories.isEmpty()) Text("还没有记忆。可以先记下一个写作习惯。", Modifier.padding(top = 16.dp))
                 if (memories.size < 32) {
                     if (action == MemoryAction.CREATE) MemoEditor(null, draft, enabled, edit, cancel, apply)
-                    else TextButton(enabled = enabled && action == null, onClick = { show(MemoryAction.CREATE) }) { Text("添加记忆") }
+                    else IconCommand(Mark.ADD, "添加记忆", enabled = enabled && action == null, primary = true) { show(MemoryAction.CREATE) }
                 } else Note("已有 32 条记忆。忘记一条后可以继续添加。")
             }
         }
@@ -72,9 +74,9 @@ internal fun MemoryPage(mind: CompanionMind, enabled: Boolean, sharing: Boolean,
                         }
                     }
                     else -> FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(enabled = enabled && action == null, onClick = { show(MemoryAction.EDIT, memo) }) { Text("纠正") }
-                        TextButton(enabled = enabled && action == null, onClick = { show(MemoryAction.FORGET, memo) }) {
-                            Text("忘记", color = MaterialTheme.colorScheme.error)
+                        IconCommand(Mark.EDIT, "纠正", enabled = enabled && action == null) { show(MemoryAction.EDIT, memo) }
+                        IconCommand(Mark.DELETE, "忘记", enabled = enabled && action == null, danger = true) {
+                            show(MemoryAction.FORGET, memo)
                         }
                     }
                 }
@@ -88,8 +90,11 @@ internal fun MemoryPage(mind: CompanionMind, enabled: Boolean, sharing: Boolean,
             ) {
                 cancel()
                 onMind("clear", "", "")
-            } else TextButton(enabled = enabled && action == null, onClick = { show(MemoryAction.CLEAR) }) {
-                Text("清空记忆与学习记录", color = MaterialTheme.colorScheme.error)
+            } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { Note("清空会永久删除全部记忆与学习记录。") }
+                IconCommand(Mark.DELETE, "清空记忆与学习记录", enabled = enabled && action == null, danger = true) {
+                    show(MemoryAction.CLEAR)
+                }
             }
         }
     }
@@ -106,8 +111,8 @@ private fun MemoEditor(memo: Memo?, text: String, enabled: Boolean, edit: (Strin
     }
     Note("${value.length} / 240 · 确认后立即生效", value.length > 240)
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        TextButton(onClick = dismiss) { Text("取消") }
-        TextButton(enabled = enabled && value.isNotBlank() && value.length <= 240 && value != memo?.text,
-            onClick = { apply(value) }) { Text(if (memo == null) "记住" else "确认纠正") }
+        IconCommand(Mark.CLOSE, "取消", onClick = dismiss)
+        IconCommand(Mark.CHECK, if (memo == null) "记住" else "确认纠正", primary = true,
+            enabled = enabled && value.isNotBlank() && value.length <= 240 && value != memo?.text) { apply(value) }
     }
 }

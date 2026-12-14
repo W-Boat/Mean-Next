@@ -18,12 +18,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -42,13 +44,14 @@ import kotlin.math.abs
         height.coerceIn(minOf(room, if (i >= 2) 188.dp else 48.dp), room)
     }
     val step = q.cardStep
+    var reviewing by remember(q) { mutableStateOf(false) }
     val active = !s.blocked && !q.preediting && s.question === q && !q.stale
     val scroll = remember(q) { ScrollState(q.cardScroll) }
     DisposableEffect(q) { onDispose { q.cardScroll = scroll.value } }
     val density = LocalDensity.current
     var drag by remember(room) { mutableFloatStateOf(0f) }
-    val destination by animateDpAsState(steps[step], tween(if (motion) 210 else 0), label = "paper-edge")
-    val height = if (drag == 0f) destination else (steps[step] - with(density) { drag.toDp() }).coerceIn(48.dp, room)
+    val targetHeight = (steps[step] - with(density) { drag.toDp() }).coerceIn(48.dp, room)
+    val height by animateDpAsState(targetHeight, tween(if (motion && drag == 0f) 190 else 0), label = "paper-edge")
     val surface = q.surface
     val caption = stringResource(if (q.style == "A2UI" || surface != null) R.string.inline_surface else R.string.inline_expand)
     fun snap(next: Int) {
@@ -57,12 +60,18 @@ import kotlin.math.abs
         q.cardStep = next.coerceIn(0, 4)
     }
     BackHandler(step > 0 && active && !s.expanded) { snap(if (step > 1) 1 else 0) }
+    BackHandler(reviewing && active) { reviewing = false }
     val small = step < 2 || height < 128.dp
-    val shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    val shape = RoundedCornerShape(19.dp)
     val line = colors.outlineVariant
+    val sheet = lerp(colors.surface, colors.surfaceVariant, if (s.prefs.dark) .78f else .47f)
+    val checks = surface?.items?.count { it.kind == "check" } ?: 0
+    val done = surface?.items?.count { it.kind == "check" && it.checked } ?: 0
     Column(Modifier.fillMaxWidth().height(height).testTag("answer-card")
-        .padding(horizontal = if (step == 0) 0.dp else 6.dp).shadow(if (step == 0) 0.dp else 6.dp, shape)
-        .clip(shape).background(colors.surface).semantics { paneTitle = caption }) {
+        .padding(horizontal = 8.dp).padding(bottom = if (step == 0) 0.dp else 8.dp)
+        .shadow(if (step == 0) 0.dp else 3.dp, shape).clip(shape)
+        .background(if (step == 0) colors.surface else sheet).then(if (step == 0) Modifier else Modifier.border(.7.dp, line, shape))
+        .semantics { paneTitle = caption }) {
         val label = if (small) "展开回答" else "收起回答"
         Box(Modifier.fillMaxWidth().height(minOf(height, if (step == 1) 72.dp else 57.dp))
             .pointerInput(room, step, active) {
@@ -76,9 +85,13 @@ import kotlin.math.abs
                     }
                 }) { change, dy -> change.consume(); drag += dy }
             }) {
-            Box(Modifier.align(Alignment.TopCenter).padding(top = 7.dp).size(32.dp, 3.dp)
-                .background(colors.onSurfaceVariant.copy(.34f), CircleShape))
-            Row(Modifier.fillMaxSize().padding(start = 16.dp, end = 4.dp, top = if (step == 0) 0.dp else 7.dp),
+            if (step == 0) Box(Modifier.fillMaxSize().testTag("card-edge").semantics { contentDescription = label }
+                .clickable(enabled = active, role = Role.Button) { snap(3) }, contentAlignment = Alignment.Center) {
+                Box(Modifier.fillMaxWidth(.46f).height(3.dp).background(colors.primary.copy(.48f), CircleShape))
+            } else {
+            Box(Modifier.align(Alignment.TopCenter).padding(top = 8.dp).size(32.dp, 3.dp)
+                .background(colors.onSurfaceVariant.copy(.30f), CircleShape))
+            Row(Modifier.fillMaxSize().padding(start = 17.dp, end = 4.dp, top = 8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).fillMaxHeight().testTag("card-handle").semantics {
                     customActions = listOf(CustomAccessibilityAction("向上展开") { snap(step + 1); active },
@@ -90,27 +103,43 @@ import kotlin.math.abs
                     Text(when {
                         q.running -> "正在回答…"
                         step == 1 -> q.answer.substringBefore('\n').ifBlank { q.input }.ifBlank { caption }
+                        reviewing -> "回看与反馈"
+                        checks > 0 -> "$caption　$done / $checks"
                         else -> caption
                     }, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (step == 1) colors.onSurface else colors.onSurfaceVariant)
                 }
-                IconAction(if (small || step < 4) Mark.PREVIOUS else Mark.NEXT,
+                CardIcon(if (small || step < 4) Mark.PREVIOUS else Mark.NEXT,
                     if (step == 4) "收至半屏" else "向上展开", active) { snap(if (step == 4) 3 else if (small) 3 else 4) }
-                IconAction(Mark.CLOSE, "关闭回答", active) { s.dismissQuestion() }
+                CardIcon(Mark.CLOSE, "关闭回答", active) { s.dismissQuestion() }
+            }
             }
         }
         if (!small) {
             if (!q.complete && !q.running || q.options.isNotEmpty()) {
                 conversation(Modifier.weight(1f).padding(horizontal = 16.dp))
             } else {
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll).padding(horizontal = 20.dp)) {
-                    if (surface != null) Checklist(surface, active) { next ->
-                        if (active && q.surface === surface) { q.surface = next; q.answer = next.plainText }
+                val reviewScroll = rememberScrollState()
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(if (reviewing) reviewScroll else scroll)
+                    .padding(horizontal = 17.dp)) {
+                    if (reviewing) {
+                        AnswerOptions(s, q, motion, active, initiallyOpen = true) {
+                            InlineAction(stringResource(R.string.inline_retry), enabled = active, mark = Mark.RETRY) { s.again(q) }
+                        }
+                        q.thread.forEach { previous ->
+                            HorizontalDivider(Modifier.padding(vertical = 10.dp), thickness = .5.dp, color = line)
+                            Text(previous, fontSize = 15.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant)
+                        }
+                    } else if (surface != null) Checklist(surface, active) { next ->
+                        if (!s.blocked && s.question === q && q.surface === surface) { q.surface = next; q.answer = next.plainText }
                     } else {
-                        if (q.input.isNotBlank()) Text(q.input, Modifier.padding(bottom = 12.dp), fontWeight = FontWeight.SemiBold,
+                        if (q.input.isNotBlank()) Text(q.input, Modifier.padding(bottom = 10.dp), fontWeight = FontWeight.SemiBold,
                             fontSize = 19.sp, lineHeight = 28.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         if (q.answer.isNotBlank()) SelectionContainer {
-                            Text(q.answer, Modifier.testTag("card-text"), style = passageStyle(s), color = colors.primary)
+                            val size = (s.prefs.size - 2f).coerceIn(15f, 23f)
+                            Text(q.answer, Modifier.testTag("card-text"), color = lerp(colors.onSurface, colors.primary, .15f),
+                                fontSize = size.sp, lineHeight = (size * 1.58f).sp,
+                                style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Paragraph))
                         }
                         if (q.running && q.answer.isBlank()) Text(if (q.style == "A2UI") "正在整理清单…" else "正在写…",
                             fontSize = 14.sp, color = colors.onSurfaceVariant)
@@ -119,28 +148,36 @@ import kotlin.math.abs
                     Spacer(Modifier.height(12.dp))
                 }
                 HorizontalDivider(Modifier.padding(horizontal = 18.dp), thickness = .5.dp, color = line)
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 10.dp),
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 9.dp, vertical = 2.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
                     if (q.running) InlineAction("停止回答", enabled = active, mark = Mark.STOP) { s.stop(q) }
-                    else {
+                    else if (reviewing) InlineAction("回到回答", Modifier.testTag("card-resume"), enabled = active, mark = Mark.BACK) {
+                        reviewing = false
+                    } else {
                         InlineAction(stringResource(if (q.rewrite) R.string.inline_replace else R.string.inline_write),
-                            Modifier.testTag("card-adopt"), enabled = active, accented = true, click = adopt)
-                        if (s.sensing) InlineAction("追问", Modifier.testTag("card-follow"), enabled = active) { s.follow(q) }
-                        InlineAction(stringResource(R.string.inline_retry), enabled = active) { s.again(q) }
+                            Modifier.testTag("card-adopt"), enabled = active, accented = true,
+                            mark = if (q.rewrite) Mark.REPLACE else Mark.INSERT, click = adopt)
+                        if (s.sensing) InlineAction("追问", Modifier.testTag("card-follow"), enabled = active, mark = Mark.FOLLOW) { s.follow(q) }
+                        CardIcon(Mark.RETRY, stringResource(R.string.inline_retry), active) { s.again(q) }
+                        CardIcon(Mark.MORE, "回看与反馈", active) { reviewing = true }
                     }
-                    InlineAction("收起", Modifier.testTag("card-fold"), enabled = active) { snap(1) }
+                    InlineAction("收起", Modifier.testTag("card-fold"), enabled = active, mark = Mark.NEXT) { snap(1) }
                 }
             }
         }
     }
 }
 
+@Composable private fun CardIcon(mark: Mark, label: String, enabled: Boolean, onClick: () -> Unit) {
+    IconCommand(mark, label, enabled = enabled, onClick = onClick)
+}
+
 @Composable private fun Checklist(surface: AnswerSurface, enabled: Boolean, change: (AnswerSurface) -> Unit) {
     val colors = MaterialTheme.colorScheme
     surface.items.forEachIndexed { index, item ->
         when (item.kind) {
-            "title" -> Text(item.text, Modifier.padding(bottom = 8.dp).semantics { heading() },
-                fontSize = 21.sp, lineHeight = 30.sp, fontWeight = FontWeight.SemiBold)
+            "title" -> Text(item.text, Modifier.padding(bottom = 10.dp).semantics { heading() },
+                fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
             "heading" -> Text(item.text, Modifier.padding(vertical = 4.dp).semantics { heading() },
                 fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium)
             "divider" -> HorizontalDivider(Modifier.padding(vertical = 12.dp), thickness = .5.dp, color = colors.outlineVariant)
@@ -156,7 +193,8 @@ import kotlin.math.abs
                     color = if (item.checked) colors.onSurfaceVariant else colors.onSurface,
                     textDecoration = if (item.checked) TextDecoration.LineThrough else null)
             }
-            else -> Text(item.text, fontSize = 15.sp, lineHeight = 24.sp, color = colors.onSurfaceVariant)
+            else -> Text(item.text, fontSize = 15.sp, lineHeight = 24.sp, color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading))
         }
     }
 }

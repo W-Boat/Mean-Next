@@ -90,9 +90,9 @@ class MainActivity : ComponentActivity() {
         }
     }
     if (confirmLeave) AlertDialog(onDismissRequest = { confirmLeave = false },
-        title = { Text("还有内容未保存") }, text = { Text("退出可能丢失最近的修改。请先重试，或返回后在未保存提示旁另存全文。") },
-        confirmButton = { TextButton(onClick = { confirmLeave = false; s.flush() }) { Text("重试保存") } },
-        dismissButton = { TextButton(onClick = { confirmLeave = false; activity?.finish() }) { Text("仍然退出") } })
+        title = { Text("还有内容未保存") }, text = { Text("红色箭头会退出，最近的修改可能丢失。点蓝色回转箭头重试保存，或返回后另存全文。") },
+        confirmButton = { IconCommand(Mark.RETRY, "重试保存", primary = true) { confirmLeave = false; s.flush() } },
+        dismissButton = { IconCommand(Mark.EXIT, "仍然退出", danger = true) { confirmLeave = false; activity?.finish() } })
     Surface(Modifier.fillMaxSize(), color = colors.surface) {
         Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             val route = s.route
@@ -111,7 +111,7 @@ class MainActivity : ComponentActivity() {
                 if (m == null) {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         when {
-                            !s.blocked -> Button(onClick = s::restore) { Text("重新读取文稿") }
+                            !s.blocked -> IconCommand(Mark.RETRY, "重新读取文稿", primary = true, onClick = s::restore)
                             LocalMotion.current -> CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
                             else -> Text("正在读取文稿", color = colors.onSurfaceVariant)
                         }

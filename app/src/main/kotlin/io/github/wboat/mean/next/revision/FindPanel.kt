@@ -126,18 +126,15 @@ internal class FindInput(selection: String) {
                 if (count > 0) {
                     val announce = stringResource(R.string.revision_announce, current + 1, count)
                     Text(stringResource(R.string.revision_count, current + 1, count),
-                        Modifier.align(Alignment.CenterVertically).padding(start = 8.dp, end = 4.dp).clearAndSetSemantics {
+                        Modifier.align(Alignment.CenterVertically).padding(start = 4.dp).clearAndSetSemantics {
                             this[SemanticsProperties.TestTag] = "find-count"
                             contentDescription = announce
                             liveRegion = LiveRegionMode.Polite
                         }, color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
-                TextButton(onClick = { input.replacing = !replacing }, modifier = Modifier.testTag("find-replace")
-                    .heightIn(min = 48.dp).semantics { this.selected = replacing }, contentPadding = PaddingValues(horizontal = 6.dp)) {
-                    val ink = if (replacing) colors.primary else colors.onSurface
-                    Glyph(Mark.REPLACE, ink, Modifier.size(18.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.revision_replace), color = ink)
+                IconCommand(Mark.REPLACE, stringResource(R.string.revision_replace),
+                    Modifier.testTag("find-replace"), selected = replacing) {
+                    input.replacing = !replacing
                 }
                 if (!origin.empty) Option(stringResource(R.string.revision_part), input.selectionOnly) { input.selectionOnly = it }
                 Option(stringResource(R.string.revision_case), input.caseSensitive) { input.caseSensitive = it }
@@ -151,13 +148,16 @@ internal class FindInput(selection: String) {
                         all = it
                         exceptions.clear()
                     }
-                    TextButton(onClick = { prepare(Picks(false, setOf(current))) }, enabled = current >= 0,
-                        modifier = Modifier.testTag("find-current").heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.revision_current), color = if (current >= 0) colors.onSurface else colors.onSurfaceVariant)
+                    IconCommand(Mark.READ, stringResource(R.string.revision_current),
+                        Modifier.testTag("find-current"), enabled = current >= 0) {
+                        prepare(Picks(false, setOf(current)))
                     }
-                    TextButton(onClick = { prepare(selected) }, enabled = chosen > 0,
-                        modifier = Modifier.testTag("find-preview").heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.revision_chosen, chosen), fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        ChangeCount(chosen)
+                        IconCommand(Mark.COMPARE, stringResource(R.string.revision_chosen, chosen),
+                            Modifier.testTag("find-preview"), enabled = chosen > 0, primary = true) {
+                            prepare(selected)
+                        }
                     }
                 }
             }

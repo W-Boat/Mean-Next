@@ -37,7 +37,7 @@ internal class Question(
     val originalRewrite: Boolean = rewrite,
 ) {
     var countdown by mutableIntStateOf(0)
-    var preediting = false
+    var preediting by mutableStateOf(false)
     var countdownJob: Job? = null
     var typed by mutableStateOf(typed)
     var literal by mutableStateOf(if (typed) "@" else "")
@@ -1032,7 +1032,8 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     }
 
     private fun chatAllowed(q: Question): Boolean = q === question && q.continuous && q.thread.isNotEmpty() &&
-        foreground && route == Route.PAPER && inlineVisible && !expanded && !connecting && !composing && !q.preediting &&
+        foreground && route == Route.PAPER && inlineVisible && (!q.docked || q.cardStep >= 2) &&
+        !expanded && !connecting && !composing && !q.preediting &&
         !blocked && !q.running && !q.complete && !q.stale && q.input.isNotBlank() && q.error.isEmpty() &&
         sensing && prefs.connected && q.target.id == book?.id && q.target.revision == book?.revision
 

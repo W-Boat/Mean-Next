@@ -84,6 +84,14 @@
     <string name="glyph_code_block">代码块</string>
     <string name="glyph_formula">公式</string>
     <string name="glyph_footnote">脚注</string>
+    <string name="glyph_minus">减少</string>
+    <string name="glyph_symbol">符号</string>
+    <string name="glyph_date">插入日期</string>
+    <string name="glyph_slot">添加填字位</string>
+    <string name="glyph_unpin">取消固定</string>
+    <string name="glyph_pause">暂停</string>
+    <string name="glyph_follow">追问</string>
+    <string name="glyph_exit">退出</string>
 
     <string name="inline_write">写入正文</string>
     <string name="inline_replace">替换原句</string>

@@ -16,8 +16,9 @@ import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.ai.validEndpoint
 import io.github.wboat.mean.next.store.Preferences
 import io.github.wboat.mean.next.ui.Field
+import io.github.wboat.mean.next.ui.IconCommand
+import io.github.wboat.mean.next.ui.Mark
 import io.github.wboat.mean.next.ui.SectionTitle
-import io.github.wboat.mean.next.ui.TextButton
 
 private val defaultEndpoint = Preferences().endpoint
 
@@ -110,10 +111,14 @@ internal fun InlineConnection(prefs: Preferences, saving: Boolean, onSave: (Pref
             Text(stringResource(R.string.pref_connect_model), style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
             ConnectionPage(form, connection, !saving, connectionOnly = false, compact = true)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(enabled = !saving, onClick = { focus.clearFocus(); onBack() }) { Text(stringResource(R.string.pref_back_question)) }
-                TextButton(enabled = !saving && form.changed && connection.configured,
-                    onClick = { focus.clearFocus(); onSave(form.candidate) }) {
-                    Text(stringResource(if (saving) R.string.pref_saving else R.string.pref_save_connection))
+                IconCommand(Mark.BACK, stringResource(R.string.pref_back_question), enabled = !saving) {
+                    focus.clearFocus()
+                    onBack()
+                }
+                IconCommand(Mark.SAVE, stringResource(if (saving) R.string.pref_saving else R.string.pref_save_connection),
+                    enabled = !saving && form.changed && connection.configured, primary = true) {
+                    focus.clearFocus()
+                    onSave(form.candidate)
                 }
             }
         }
@@ -174,9 +179,7 @@ internal fun ConnectionPage(
             clearing = false
             form.clearConnection()
         } else Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
-            TextButton(enabled = enabled, onClick = { clearing = true }) {
-                Text("清除连接", color = MaterialTheme.colorScheme.error)
-            }
+            IconCommand(Mark.DELETE, "清除连接", enabled = enabled, danger = true) { clearing = true }
         }
     }
 }

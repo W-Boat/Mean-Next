@@ -47,6 +47,35 @@ class ConversationTest {
     private fun Studio.current() = requireNotNull(question)
     private fun Studio.quick() { ask(false, quick = true); advance(1) }
 
+    @Test fun foldingAStreamingListKeepsTheRequestAndNeverShowsOrSendsTheWireFormat() {
+        val surface = """{"surfaceUpdate":{"surfaceId":"s","components":[{"id":"a","component":{"CheckBox":{"label":{"literalString":"收好车票"},"value":{"literalBoolean":false}}}}]}}""" +
+            "\n" + """{"beginRendering":{"surfaceId":"s","root":"a"}}"""
+        notebook.setPreferences(prefs)
+        val s = Studio(RuntimeEnvironment.getApplication(), notebook) { selected, input, parent, notes ->
+            requests += listOf(selected, input, parent, notes)
+            kotlinx.coroutines.flow.flow {
+                if (requests.size == 1) {
+                    emit(surface.take(70)); kotlinx.coroutines.delay(120); emit(surface.drop(70))
+                } else emit("格式错误")
+            }
+        }
+        await { !s.blocked }; s.foreground(true); s.edit(0, 0, author, true)
+        s.ask(false, inline = true)
+        val q = s.current()
+        q.style = "A2UI"; q.input = "整理清单"; s.send(q); advance(20)
+        assertTrue(q.docked && q.running); assertEquals("", q.answer)
+        q.cardStep = 1
+        await { !q.running }
+        assertTrue(q.complete); assertEquals("- [ ] 收好车票", q.chosen); assertEquals(1, q.cardStep)
+        s.follow(q)
+        val next = s.current()
+        assertTrue(next.docked); assertEquals(q.chosen, next.parent)
+        next.style = "A2UI"; next.input = "再列一项"; s.send(next); await { !next.running }
+        assertEquals(2, requests.size); assertEquals(q.chosen, requests.last()[2])
+        assertTrue(next.error.isNotEmpty()); assertFalse(next.complete); assertNull(next.surface)
+        assertEquals("", next.answer); assertNull(s.adopt(next)); assertEquals(author, s.book!!.snapshot())
+    }
+
     @Test fun hashIsOneExplicitRequestWithNoAmbientMemoryOrMutation() {
         val s = start()
         s.quick()

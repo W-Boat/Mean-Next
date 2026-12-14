@@ -54,6 +54,7 @@ jobs:
             54-paper-settings 55-input-settings 56-focus-settings 57-output-settings
             58-scope 59-review 60-night-large
             61-pin-selected 62-answer-card 63-answer-edge 64-answer-full 65-checklist 66-checked
+            67-answer-line 68-card-night
           )
           printf 'scene\tcreated_utc\tcommit\trun\tattempt\tsha256\n' > provenance.tsv
           for name in "${scenes[@]}"; do
@@ -74,6 +75,7 @@ jobs:
             '58-scope 59-review' '18-night-paper 60-night-large'
             '45-pins 61-pin-selected' '62-answer-card 63-answer-edge' '63-answer-edge 64-answer-full'
             '62-answer-card 65-checklist' '65-checklist 66-checked'
+            '63-answer-edge 67-answer-line' '62-answer-card 68-card-night'
           )
           for pair in "${transitions[@]}"; do
             read -r before after <<< "$pair"

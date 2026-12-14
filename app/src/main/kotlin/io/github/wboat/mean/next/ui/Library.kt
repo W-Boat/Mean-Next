@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
@@ -15,6 +16,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -303,10 +305,10 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
                 damaged > 0 -> stringResource(R.string.library_unreadable)
                 else -> stringResource(R.string.library_empty)
             }, Modifier.padding(vertical = 20.dp), color = colors.onSurfaceVariant)
-            if (filtered) TextButton(enabled = enabled, onClick = {
+            if (filtered) IconCommand(Mark.RETRY, stringResource(R.string.library_reset), enabled = enabled) {
                 chooseFilter(DraftFilter.ALL)
                 edit("")
-            }) { Text(stringResource(R.string.library_reset)) }
+            }
         }
         groups.forEach { (day, drafts) ->
             item(key = day?.toEpochDay() ?: "titles", contentType = "day") {
@@ -402,42 +404,44 @@ private enum class BatchAction { EXPORT, PRIVATE }
     HorizontalDivider(color = colors.outlineVariant)
     if (hidden.isNotEmpty()) Text(hidden, Modifier.padding(start = 20.dp, top = 6.dp), fontSize = 13.sp,
         lineHeight = 18.sp, color = colors.onSurfaceVariant)
+    val exportLabel = stringResource(if (count == 1) R.string.library_export else R.string.library_merge)
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        val padding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
-        TextButton(modifier = Modifier.weight(1f), contentPadding = padding, enabled = enabled && alreadyPrivate < count, onClick = {
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceEvenly) {
+        IconCommand(Mark.LOCK, stringResource(if (alreadyPrivate == count) R.string.library_all_private else R.string.library_make_private),
+            enabled = enabled && alreadyPrivate < count) {
             finishSearch()
             dialog = BatchAction.PRIVATE
-        }) {
-            Glyph(Mark.LOCK, LocalContentColor.current, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(if (alreadyPrivate == count) R.string.library_all_private else R.string.library_make_private))
         }
-        Button(modifier = Modifier.weight(1f), contentPadding = padding, enabled = enabled, onClick = {
+        IconCommand(if (count == 1) Mark.EXPORT else Mark.MERGE, exportLabel, enabled = enabled, primary = true) {
             finishSearch()
             dialog = BatchAction.EXPORT
-        }) {
-            Glyph(if (count == 1) Mark.EXPORT else Mark.MERGE, LocalContentColor.current, Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text(stringResource(if (count == 1) R.string.library_export else R.string.library_merge))
         }
     }
     when (dialog) {
         BatchAction.PRIVATE -> AlertDialog(onDismissRequest = { dialog = null },
             title = { Text(stringResource(R.string.library_private_title, count)) },
             text = { Text(hidden + stringResource(R.string.library_private_note), Modifier.verticalScroll(rememberScrollState())) },
-            confirmButton = { TextButton(enabled = enabled, onClick = { dialog = null; onPrivate() }) { Text(stringResource(R.string.library_make_private)) } },
-            dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.library_cancel)) } })
+            confirmButton = {
+                IconCommand(Mark.LOCK, stringResource(R.string.library_make_private), enabled = enabled, primary = true) {
+                    dialog = null
+                    onPrivate()
+                }
+            },
+            dismissButton = { IconCommand(Mark.CLOSE, stringResource(R.string.library_cancel)) { dialog = null } })
         BatchAction.EXPORT -> AlertDialog(onDismissRequest = { dialog = null },
             title = { Text(stringResource(R.string.library_export_title, count)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
                     val privacy = if (alreadyPrivate > 0) stringResource(R.string.library_export_private, alreadyPrivate) else ""
                     Text(hidden + privacy + stringResource(R.string.library_export_note))
-                    LineRow(stringResource(R.string.library_txt)) { dialog = null; onExport(SelectionMode.TXT) }
-                    LineRow(stringResource(R.string.library_md)) { dialog = null; onExport(SelectionMode.MARKDOWN) }
+                    for ((mode, title) in listOf(SelectionMode.TXT to R.string.library_txt, SelectionMode.MARKDOWN to R.string.library_md)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(title), Modifier.weight(1f))
+                            IconCommand(Mark.EXPORT, stringResource(title)) { dialog = null; onExport(mode) }
+                        }
+                    }
                 }
-            }, confirmButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.library_cancel)) } })
+            }, confirmButton = { IconCommand(Mark.CLOSE, stringResource(R.string.library_cancel)) { dialog = null } })
         null -> Unit
     }
 }
@@ -569,14 +573,19 @@ private class PreviewData(val version: PreviewBody, val current: PreviewBody?, v
     }
     PageBar(stringResource(R.string.library_preview), back, stringResource(R.string.library_recover),
         !s.blocked && tab != PreviewTab.CURRENT) { confirm = true }
-    if (current != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).selectableGroup()) {
+    if (current != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)
+        .background(colors.surfaceVariant, RoundedCornerShape(15.dp)).padding(3.dp).selectableGroup(),
+        verticalAlignment = Alignment.CenterVertically) {
         PreviewTab.entries.forEach { choice ->
             val active = choice == tab
-            Text(stringResource(choice.label), Modifier.weight(1f).testTag(choice.tag)
-                .selectable(active, role = Role.Tab) { tab = choice }.heightIn(min = 48.dp).padding(vertical = 12.dp),
-                textAlign = TextAlign.Center, fontSize = 16.sp, lineHeight = 24.sp,
-                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
-                color = if (active) colors.primary else colors.onSurfaceVariant)
+            Box(Modifier.weight(1f).testTag(choice.tag)
+                .background(if (active) colors.secondaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
+                .selectable(active, role = Role.Tab) { tab = choice }.heightIn(min = 48.dp).padding(vertical = 6.dp),
+                contentAlignment = Alignment.Center) {
+                Text(stringResource(choice.label), textAlign = TextAlign.Center, fontSize = 16.sp, lineHeight = 24.sp,
+                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant)
+            }
         }
     }
     HorizontalDivider(color = colors.outlineVariant)
@@ -642,12 +651,13 @@ private class PreviewData(val version: PreviewBody, val current: PreviewBody?, v
         title = { Text(stringResource(R.string.library_copy_title)) },
         text = { Text(stringResource(R.string.library_copy_body, time), Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
-            TextButton(modifier = Modifier.testTag("history-confirm"), enabled = !s.blocked, onClick = {
+            IconCommand(Mark.COPY, stringResource(R.string.library_recover), Modifier.testTag("history-confirm"),
+                enabled = !s.blocked, primary = true) {
                 confirm = false
                 if (s.preview === draft) s.recover()
-            }) { Text(stringResource(R.string.library_recover)) }
+            }
         },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.library_cancel)) } })
+        dismissButton = { IconCommand(Mark.CLOSE, stringResource(R.string.library_cancel)) { confirm = false } })
 }
 
 @Composable private fun VersionInfo(label: Int, time: String, counts: WritingCounts) {

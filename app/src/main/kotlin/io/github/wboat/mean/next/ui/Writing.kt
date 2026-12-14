@@ -132,7 +132,7 @@ private class PaperHost {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(Mark.BACK, stringResource(R.string.desk_edit)) { s.closeDesk() }
                 Text(stringResource(R.string.desk_read), Modifier.weight(1f), fontSize = 16.sp)
-                TextButton(onClick = { s.closeDesk() }) { Text(stringResource(R.string.desk_edit)) }
+                IconCommand(Mark.EDIT, stringResource(R.string.desk_edit), primary = true) { s.closeDesk() }
             }
             ReadingPaper(s, source, first, s.markdown, { at ->
                 s.select(at, at)
@@ -185,10 +185,7 @@ private class PaperHost {
                 exit = shrinkVertically(tween(duration), shrinkTowards = Alignment.Top) + fadeOut(tween(duration))) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 7.dp)
                     .keyboardGesture(::setKeyboardVisible), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(onClick = { setKeyboardVisible(false); s.library() }, enabled = !s.blocked) {
-                        Glyph(Mark.BOOK, colors.onSurface, Modifier.size(19.dp)); Spacer(Modifier.width(7.dp))
-                        Text(stringResource(R.string.desk_library), fontSize = 15.sp, color = colors.onSurface)
-                    }
+                    IconCommand(Mark.BOOK, stringResource(R.string.desk_library), enabled = !s.blocked) { setKeyboardVisible(false); s.library() }
                     Spacer(Modifier.weight(1f))
                     if (inline) {
                         if (ime) IconAction(Mark.HIDE_KEYBOARD, stringResource(R.string.desk_hide_keyboard)) { setKeyboardVisible(false) }
@@ -214,7 +211,7 @@ private class PaperHost {
                 IconAction(Mark.COPY, stringResource(R.string.desk_copy)) { s.copyText(full = true) }
                 IconAction(Mark.EXPORT, stringResource(R.string.desk_save_as)) { writeFile(false, false, rescue = true) }
             } else if (s.saving != SaveState.BLANK && m.length == 0 && !s.typing && !inline && desk.isEmpty()) {
-                TextButton(onClick = { setKeyboardVisible(false); s.library(true) }) { Text(stringResource(R.string.desk_blank_history)) }
+                IconCommand(Mark.HISTORY, stringResource(R.string.desk_blank_history)) { setKeyboardVisible(false); s.library(true) }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(horizontal).keyboardGesture(::setKeyboardVisible))

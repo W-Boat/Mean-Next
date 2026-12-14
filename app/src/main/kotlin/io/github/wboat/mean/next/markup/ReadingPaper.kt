@@ -41,8 +41,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.text.InkRange
+import io.github.wboat.mean.next.ui.IconCommand
+import io.github.wboat.mean.next.ui.Mark
 import io.github.wboat.mean.next.ui.Studio
-import io.github.wboat.mean.next.ui.TextButton
 import io.github.wboat.mean.next.ui.copyPassage
 import io.github.wboat.mean.next.ui.passageStyle
 import kotlinx.coroutines.CompletableDeferred
@@ -207,9 +208,9 @@ private fun CodeRow(page: ReadingPage, s: Studio, source: String, block: Reading
         .padding(horizontal = 12.dp)) {
         if (first) DisableSelection {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                TextButton(onClick = {
+                IconCommand(Mark.COPY, stringResource(R.string.desk_copy_code)) {
                     if (!copyPassage(context, source.substring(block.group, block.limit), s.privatePaper)) s.message = failed
-                }) { Text(stringResource(R.string.desk_copy_code)) }
+                }
             }
         }
         val style = body.copy(fontFamily = FontFamily.Monospace, fontSize = body.fontSize * .9f)

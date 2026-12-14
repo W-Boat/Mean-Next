@@ -12,9 +12,10 @@ import androidx.compose.ui.unit.dp
 import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.ui.Field
+import io.github.wboat.mean.next.ui.IconCommand
 import io.github.wboat.mean.next.ui.LineRow
+import io.github.wboat.mean.next.ui.Mark
 import io.github.wboat.mean.next.ui.SectionTitle
-import io.github.wboat.mean.next.ui.TextButton
 import io.github.wboat.mean.next.ui.ToggleRow
 
 internal fun modeLabel(mode: Int) = when (mode) {
@@ -48,10 +49,11 @@ internal fun CompanionPage(
     SectionTitle("这篇文稿")
     PrivateSetting(privatePaper, enabled, onPrivate)
     if (!privatePaper && p.mode != 0 && form.savedMode != 0) {
-        LineRow(
-            if (quiet) "结束静静陪我" else "静静陪我",
-            if (quiet) "立即回到原来的陪伴方式。" else "立即回到正文，临时只留光标。不回复、不学习、不联网。",
-        ) { if (enabled) onQuiet() }
+        ToggleRow(
+            "静静陪我", quiet,
+            if (quiet) "关闭后立即回到原来的陪伴方式。" else "开启后回到正文，临时只留光标。不回复、不学习、不联网。",
+            enabled,
+        ) { if (it != quiet) onQuiet() }
     }
     SectionTitle("了解我")
     LineRow("偏好与文风", when {
@@ -93,7 +95,7 @@ private fun SendPermission(form: SettingsForm, enabled: Boolean, automatic: Bool
     }
     if (asking && available && enabled) {
         ConfirmAction(
-            "允许$title？", "模型　${p.model}\n服务　${p.endpoint}\n$scope\n仅授权此连接，点「保存」后生效。",
+            "允许$title？", "模型　${p.model}\n服务　${p.endpoint}\n$scope\n仅授权此连接，保存后生效。",
             "允许", { asking = false }, destructive = false,
         ) {
             asking = false
@@ -149,14 +151,14 @@ internal fun StylePage(
 private fun FeedbackActions(enabled: Boolean, canUndo: Boolean, onMind: (String, String, String) -> Unit) {
     var reset by remember { mutableStateOf(false) }
     Column(Modifier.padding(top = 8.dp)) {
-        if (canUndo) TextButton(enabled = enabled, onClick = { onMind("undo", "", "") }) { Text("撤回最近一次反馈或文风样本") }
-        TextButton(enabled = enabled, onClick = { reset = true }) {
-            Text("重置学习记录", color = MaterialTheme.colorScheme.error)
+        Note(if (canUndo) "撤回最近一次反馈或文风样本会立即生效。重置学习记录会保留手动记忆。" else "重置学习记录会保留手动记忆。")
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+            if (canUndo) IconCommand(Mark.UNDO, "撤回最近一次反馈或文风样本", enabled = enabled) { onMind("undo", "", "") }
+            IconCommand(Mark.DELETE, "重置学习记录", enabled = enabled, danger = true) { reset = true }
         }
-        Note("操作立即生效。手动记忆会保留。")
     }
     if (reset && enabled) ConfirmAction(
-        "重置学习记录？", "立即清除反馈、自动记忆、文风摘要和冷却记录。保留手动记忆和你填写的偏好。",
+        "重置学习记录？", "立即清除反馈、自动记忆、文风摘要和冷却记录，无法撤销。保留手动记忆和你填写的偏好。",
         "重置", { reset = false },
     ) {
         reset = false

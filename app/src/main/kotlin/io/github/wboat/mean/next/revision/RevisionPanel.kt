@@ -10,10 +10,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -87,12 +87,14 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
         fontSize = 14.sp, lineHeight = 21.sp)
 }
 
-@Composable private fun TitleBar(s: Studio, title: String, detail: String = "", canReturn: Boolean = false) {
+@Composable private fun TitleBar(s: Studio, title: String, detail: String = "", canReturn: Boolean = false,
+    action: @Composable () -> Unit = {}) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.padding(start = 8.dp).weight(1f).semantics { heading() },
             fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
         if (detail.isNotEmpty()) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         if (canReturn) IconAction(Mark.RETURN, stringResource(R.string.revision_origin)) { s.returnToOrigin() }
+        action()
         IconAction(Mark.CLOSE, stringResource(R.string.revision_close, title)) { s.closeDesk() }
     }
 }
@@ -129,9 +131,9 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
 
 @Composable internal fun Option(label: String, active: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
     Row(Modifier.heightIn(min = 48.dp)
-        .toggleable(active, enabled = enabled, role = Role.Checkbox, onValueChange = change)
-        .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-        Checkbox(active, null, enabled = enabled)
+        .toggleable(active, enabled = enabled, role = Role.Switch, onValueChange = change)
+        .padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Switch(active, null, enabled = enabled)
         Text(label, Modifier.padding(start = 4.dp), fontSize = 14.sp, lineHeight = 20.sp,
             color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
     }
@@ -143,28 +145,32 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
     var preview by remember { mutableStateOf<Prepare?>(null) }
     val markdown = s.markdown
     preview?.let { PreviewPanel(s, doc, it, false) { preview = null }; return }
-    TitleBar(s, title)
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        if (!origin.empty) Option(stringResource(R.string.revision_part), selection) { selection = it }
-        Option(stringResource(R.string.revision_indent), rules.indent == Indent.Two) {
-            rules = rules.copy(indent = if (it) Indent.Two else Indent.Keep)
-        }
-        Option(stringResource(R.string.revision_outdent), rules.indent == Indent.Remove) {
-            rules = rules.copy(indent = if (it) Indent.Remove else Indent.Keep)
-        }
-        Option(stringResource(R.string.revision_trim), rules.trim) { rules = rules.copy(trim = it) }
-        Option(stringResource(R.string.revision_fold), rules.fold) { rules = rules.copy(fold = it) }
-        Option(stringResource(R.string.revision_gap), rules.gap) { rules = rules.copy(gap = it) }
-        if (markdown) Notice(stringResource(R.string.revision_md_hint))
-        TextButton(onClick = {
+    TitleBar(s, title) {
+        IconCommand(Mark.COMPARE, stringResource(R.string.revision_preview), Modifier.testTag("format-preview"),
+            enabled = rules.trim || rules.fold || rules.gap || rules.indent != Indent.Keep, primary = true) {
             val scope = if (selection) origin else doc.all
             val options = rules
             preview = { check -> doc.text.formatEdits(markdown, scope, options, check) }
-        }, enabled = rules.trim || rules.fold || rules.gap || rules.indent != Indent.Keep,
-            modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).testTag("format-preview")) {
-            Text(stringResource(R.string.revision_preview), fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
     }
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+        if (!origin.empty) ToggleRow(stringResource(R.string.revision_part), selection) { selection = it }
+        ToggleRow(stringResource(R.string.revision_indent), rules.indent == Indent.Two) {
+            rules = rules.copy(indent = if (it) Indent.Two else Indent.Keep)
+        }
+        ToggleRow(stringResource(R.string.revision_outdent), rules.indent == Indent.Remove) {
+            rules = rules.copy(indent = if (it) Indent.Remove else Indent.Keep)
+        }
+        ToggleRow(stringResource(R.string.revision_trim), rules.trim) { rules = rules.copy(trim = it) }
+        ToggleRow(stringResource(R.string.revision_fold), rules.fold) { rules = rules.copy(fold = it) }
+        ToggleRow(stringResource(R.string.revision_gap), rules.gap) { rules = rules.copy(gap = it) }
+        if (markdown) Notice(stringResource(R.string.revision_md_hint))
+    }
+}
+
+@Composable internal fun ChangeCount(count: Int) {
+    Text(stringResource(R.string.revision_places, count), Modifier.padding(horizontal = 4.dp).semantics { hideFromAccessibility() },
+        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp)
 }
 
 @Composable internal fun PreviewPanel(s: Studio, doc: RevisionDocument, prepare: Prepare, replace: Boolean, back: () -> Unit) {
@@ -183,16 +189,13 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
     BackHandler { if (busy) s.closeDesk() else back() }
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(Mark.BACK, stringResource(R.string.revision_edit), enabled = !busy) { back() }
-        Text(title, Modifier.padding(end = 8.dp).semantics { heading() },
+        Text(title, Modifier.weight(1f).padding(end = 8.dp).semantics { heading() },
             fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
         if (plan != null && plan.edits.isNotEmpty()) {
-            Spacer(Modifier.weight(1f))
-            TextButton(onClick = {
+            ChangeCount(plan.edits.size)
+            val label = stringResource(if (replace) R.string.revision_confirm_replace else R.string.revision_confirm_format, plan.edits.size)
+            IconCommand(Mark.CHECK, label, Modifier.testTag("$mode-confirm"), enabled = !busy && !plan.tooLarge, primary = true) {
                 if (doc.current(s.book) && s.desk == mode && !s.deskBusy) s.commitChanges(plan.edits)
-            }, modifier = Modifier.heightIn(min = 48.dp).testTag("$mode-confirm"), enabled = !busy && !plan.tooLarge,
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
-                Text(stringResource(if (replace) R.string.revision_confirm_replace else R.string.revision_confirm_format, plan.edits.size),
-                    fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
             }
         }
     }

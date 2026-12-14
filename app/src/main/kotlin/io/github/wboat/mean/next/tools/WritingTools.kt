@@ -2,29 +2,27 @@ package io.github.wboat.mean.next.tools
 
 import android.content.res.Configuration
 import android.view.KeyEvent as AndroidKey
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,6 +61,7 @@ private fun LazyListState.numbered(): List<Any> {
     val currentPatch by rememberUpdatedState(apply)
     val host = remember(s, m) { ToolHost(s, m, { currentView() }) { currentPatch(it) } }
     val resources = LocalResources.current
+    val context = LocalContext.current
     val prefs = s.prefs
     val tools = remember(prefs.toolbar) {
         val saved = Toolbox.decode(prefs.toolbar)
@@ -94,7 +93,13 @@ private fun LazyListState.numbered(): List<Any> {
     fun pin(key: ToolKey) {
         if (key.command == Command.UNDO) return
         val next = if (count == 2 && tools.split == null) tools.copy(split = tools.boundary).toggle(key) else tools.toggle(key)
-        if (save(next) && count == 0 && key !in tools.pins) s.message = resources.getString(R.string.tool_hidden)
+        if (!save(next)) return
+        val pinned = key in next.pins
+        if (count == 0 && pinned) s.message = resources.getString(R.string.tool_hidden)
+        val title = if (key.command == Command.KEYBOARD && ime) R.string.tool_hide_keyboard else key.title
+        val state = resources.getString(if (pinned) R.string.tool_pinned else R.string.tool_unpinned)
+        val feedback = if (title == null) state else "${resources.getString(title)} · $state"
+        Toast.makeText(context, feedback, Toast.LENGTH_SHORT).show()
     }
     fun edit(item: ToolKey?) {
         if (host.ready() != null) { alt = false; original = item; draft = true }
@@ -106,7 +111,6 @@ private fun LazyListState.numbered(): List<Any> {
         BoxWithConstraints(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
             val rows = visibleRows(count, landscape, maxHeight >= if (expanded) 196.dp else 98.dp)
             val tight = maxHeight < 150.dp
-            val wide = maxWidth >= 360.dp
             val show = rows > 0 && (ime || alt) && !draft
             val suggestions = s.suggestions
             // Never scroll to the beginning for a suggestion. Keep the user's pinned keys anchored.
@@ -151,27 +155,27 @@ private fun LazyListState.numbered(): List<Any> {
                         buttons.Key(editing[Command.UNDO.ordinal], compact = true)
                         Spacer(Modifier.width(1.dp).height(15.dp).background(colors.outlineVariant))
                     }
-                    if (host.filling && !draft) Action(stringResource(R.string.tool_next), Modifier.testTag("template-next"), primary = true) { host.next() }
+                    if (host.filling && !draft) IconCommand(Mark.ARROW, stringResource(R.string.tool_next), Modifier.testTag("template-next"), primary = true) { host.next() }
                     if (show && pins.first.isNotEmpty()) {
                         Strip(first, pins.first, buttons, if (alt && first === last) numbers else emptyList(), Modifier.weight(1f))
                     } else status(Modifier.weight(1f))
                     val q = s.question?.takeUnless { it.stale }
                     if (s.hasSelection && !draft) {
-                        Fixed(Mark.REWRITE, stringResource(R.string.tool_rewrite), "rewrite", enabled = !s.blocked) {
+                        IconCommand(Mark.REWRITE, stringResource(R.string.tool_rewrite), Modifier.testTag("rewrite"), enabled = !s.blocked) {
                             if (host.ready() != null) ask(true)
                         }
-                    } else if (q != null && !draft) IconAction(Mark.CLOSE, stringResource(R.string.tool_cancel_ask), onClick = s::dismissQuestion)
+                    } else if (q != null && !draft) IconCommand(Mark.CLOSE, stringResource(R.string.tool_cancel_ask), onClick = s::dismissQuestion)
                     val askLabel = stringResource(when {
                         q?.running == true -> R.string.tool_answering
                         q != null -> R.string.tool_continue
                         else -> R.string.tool_ask
                     })
-                    if (!draft) Fixed(if (q == null) Mark.ASK else Mark.CONTINUE, askLabel, "ask", primary = q != null,
-                        enabled = !s.blocked, text = q != null && !show && wide && !host.filling) {
+                    if (!draft) IconCommand(if (q == null) Mark.ASK else Mark.CONTINUE, askLabel, Modifier.testTag("ask"),
+                        primary = q != null, enabled = !s.blocked) {
                         if (host.ready() != null) ask(false)
                     }
-                    Fixed(if (expanded) Mark.NEXT else Mark.TOOLS, stringResource(if (expanded) R.string.tool_close else R.string.tool_more),
-                        "more", selected = expanded) {
+                    IconCommand(if (expanded) Mark.NEXT else Mark.TOOLS, stringResource(if (expanded) R.string.tool_close else R.string.tool_more),
+                        Modifier.testTag("more"), selected = expanded) {
                         if (ime && !expanded && tight) visibility(false)
                         toggle()
                     }
@@ -199,19 +203,6 @@ private fun LazyListState.numbered(): List<Any> {
     }
 }
 
-@Composable private fun Fixed(mark: Mark, label: String, tag: String, primary: Boolean = false, selected: Boolean = false,
-                              enabled: Boolean = true, text: Boolean = false, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val tint = when { !enabled -> colors.onSurface.copy(.35f); primary -> colors.primary; else -> colors.onSurface.copy(.82f) }
-    Row(Modifier.testTag(tag).height(48.dp).widthIn(48.dp, 116.dp).clip(RoundedCornerShape(12.dp))
-        .semantics { if (!text) contentDescription = label; if (selected) this.selected = true }
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
-        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        Glyph(mark, tint, Modifier.size(21.dp))
-        if (text) Text(label, Modifier.padding(start = 5.dp, end = 6.dp), fontSize = 14.sp, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
-    }
-}
-
 @Composable private fun Status(s: Studio, modifier: Modifier) {
     val status = if (s.privatePaper) R.string.tool_private else when (s.saving) {
         SaveState.BLANK -> R.string.tool_blank
@@ -222,17 +213,6 @@ private fun LazyListState.numbered(): List<Any> {
     }
     Text(stringResource(status), modifier.padding(start = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-}
-
-@Composable internal fun Action(label: String, modifier: Modifier = Modifier, primary: Boolean = false,
-                                enabled: Boolean = true, onClick: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(RoundedCornerShape(12.dp))
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick).padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center) {
-        Text(label, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            color = when { !enabled -> colors.onSurfaceVariant.copy(alpha = .55f); primary -> colors.primary; else -> colors.onSurface })
-    }
 }
 
 @Composable internal fun Hint(text: String) {

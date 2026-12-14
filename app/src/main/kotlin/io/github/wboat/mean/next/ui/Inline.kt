@@ -118,7 +118,10 @@ import kotlin.math.roundToInt
                 }
                 Box(Modifier.fillMaxWidth()) {
                     when {
-                        q.stale -> InlineAction(stringResource(R.string.inline_stale), enabled = !closing && !s.blocked) { close(false) }
+                        q.stale -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.inline_stale), Modifier.weight(1f), fontSize = 14.sp)
+                            IconCommand(Mark.CLOSE, stringResource(R.string.inline_stale), enabled = !closing && !s.blocked) { close(false) }
+                        }
                         q.running -> Column {
                             if (!pinStop) StopLine(s, q, motion) { close(false) }
                             StreamingAnswer(q, body, motion)
@@ -137,7 +140,7 @@ import kotlin.math.roundToInt
                                             onClickLabel = review, onClick = { s.detail(q) }).then(swipe)
                                         .padding(start = 10.dp, top = 6.dp, bottom = 6.dp))
                             }
-                            InlineAction(skip, enabled = !closing && !s.blocked) { close(true) }
+                            InlineAction(skip, enabled = !closing && !s.blocked, mark = Mark.CLOSE) { close(true) }
                         }
                         else -> {
                             ComposeRequest(s, q, draft, onLiteral, onKeep, motion, short, split, closing) { close(false) }
@@ -160,7 +163,7 @@ import kotlin.math.roundToInt
             PartnerPen(motion && s.prefs.breathe)
             InlineAction(stringResource(R.string.inline_stop), accented = true, mark = Mark.STOP) { s.stop(q) }
         }
-        if (q.continuous) InlineAction(stringResource(R.string.inline_end), click = close)
+        if (q.continuous) InlineAction(stringResource(R.string.inline_end), mark = Mark.CLOSE, click = close)
     }
 }
 
@@ -234,7 +237,12 @@ import kotlin.math.roundToInt
                     oneTime -> R.string.inline_once
                     else -> R.string.glyph_send
                 }), Modifier.testTag("send"), enabled = available && (connect || q.unsupported || q.readyToSend),
-                    accented = true, click = ::submit)
+                    accented = true, mark = when {
+                        q.unsupported -> Mark.ASK
+                        q.quietOnly -> Mark.MOON
+                        connect -> Mark.LINK
+                        else -> Mark.SEND
+                    }, click = ::submit)
                 IconAction(Mark.CLOSE, stringResource(if (q.continuous) R.string.inline_end_discard else R.string.inline_cancel),
                     enabled = available, onClick = close)
             }
@@ -254,8 +262,10 @@ import kotlin.math.roundToInt
         if (q.continuous && s.sensing && !connect && !q.quietOnly) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val seconds = q.countdown
-                if (seconds > 0) InlineAction(stringResource(R.string.inline_countdown, seconds), Modifier.weight(1f).testTag("pause-chat"), accented = true) {
-                    s.pauseChat(q)
+                if (seconds > 0) {
+                    Text("$seconds 秒后发送", Modifier.weight(1f), color = colors.onSurfaceVariant, fontSize = 13.sp)
+                    InlineAction(stringResource(R.string.inline_countdown, seconds), Modifier.testTag("pause-chat"),
+                        accented = true, mark = Mark.PAUSE) { s.pauseChat(q) }
                 } else Box(Modifier.weight(1f)) {
                     InlineNote(when {
                         s.expanded -> stringResource(R.string.inline_review_pause)
@@ -264,7 +274,7 @@ import kotlin.math.roundToInt
                         else -> stringResource(R.string.inline_send_last, p.chatDelay)
                     })
                 }
-                InlineAction(scopeLabel, Modifier.testTag("inline-scope").widthIn(max = 132.dp), enabled = available, click = ::toggle)
+                InlineAction(scopeLabel, Modifier.testTag("inline-scope"), enabled = available, accented = s.expanded, mark = Mark.SCOPE, click = ::toggle)
             }
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).heightIn(min = 48.dp)
@@ -274,7 +284,7 @@ import kotlin.math.roundToInt
                     maxLines = if (LocalDensity.current.fontScale > 1.3f) 4 else 2, overflow = TextOverflow.Ellipsis,
                     fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurfaceVariant)
             }
-            InlineAction(scopeLabel, Modifier.testTag("inline-scope").widthIn(max = 132.dp), enabled = available, click = ::toggle)
+            InlineAction(scopeLabel, Modifier.testTag("inline-scope"), enabled = available, accented = s.expanded, mark = Mark.SCOPE, click = ::toggle)
         }
         InlineOptions(s.expanded, motion) { RequestDetails(s, q, draft, onLiteral, onKeep) }
         if (q.answer.isNotBlank()) {
@@ -556,12 +566,13 @@ internal class InstructionEdit(context: Context) : EditText(context) {
             }
         }
         AnswerOptions(s, q, motion, enabled) {
-            InlineAction(saveLabel, Modifier.testTag("inline-adopt"), enabled = enabled, accented = true) {
+            InlineAction(saveLabel, Modifier.testTag("inline-adopt"), enabled = enabled, accented = true,
+                mark = if (q.rewrite) Mark.REPLACE else Mark.INSERT) {
                 act(pick, onAdopt)
             }
-            InlineAction(discardLabel, Modifier.testTag("inline-discard"), enabled) { act(pick) { close(true) } }
-            InlineAction(stringResource(R.string.inline_retry), Modifier.testTag("inline-retry"), enabled) { act(pick) { s.again(q) } }
-            if (q.continuous) InlineAction(stringResource(R.string.inline_end), enabled = enabled) { act(pick) { close(false) } }
+            InlineAction(discardLabel, Modifier.testTag("inline-discard"), enabled, mark = Mark.DELETE) { act(pick) { close(true) } }
+            InlineAction(stringResource(R.string.inline_retry), Modifier.testTag("inline-retry"), enabled, mark = Mark.RETRY) { act(pick) { s.again(q) } }
+            if (q.continuous) InlineAction(stringResource(R.string.inline_end), enabled = enabled, mark = Mark.CLOSE) { act(pick) { close(false) } }
         }
         if (!followAllowed) InlineNote(stringResource(R.string.inline_manual))
         if (q.error.isNotBlank()) InlineNote(q.error, error = true)

@@ -5,13 +5,12 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.indication
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.FocusInteraction
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -48,6 +47,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
 import io.github.wboat.mean.next.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -150,43 +154,6 @@ private class PressNode(
     }
 }
 
-// Use the same press source as the Material surface. No second click handler or semantics node.
-@Composable internal fun TextButton(
-    onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    shape: Shape = ButtonDefaults.textShape, colors: ButtonColors = ButtonDefaults.textButtonColors(),
-    elevation: ButtonElevation? = null, border: BorderStroke? = null,
-    contentPadding: PaddingValues = ButtonDefaults.TextButtonContentPadding,
-    interactionSource: MutableInteractionSource? = null, content: @Composable RowScope.() -> Unit,
-) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
-    androidx.compose.material3.TextButton(onClick, modifier.indication(source, LocalIndication.current), enabled,
-        shape, colors, elevation, border, contentPadding, source, content)
-}
-
-@Composable internal fun Button(
-    onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    shape: Shape = ButtonDefaults.shape, colors: ButtonColors = ButtonDefaults.buttonColors(),
-    elevation: ButtonElevation? = null, border: BorderStroke? = null,
-    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
-    interactionSource: MutableInteractionSource? = null, content: @Composable RowScope.() -> Unit,
-) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
-    androidx.compose.material3.Button(onClick, modifier.indication(source, LocalIndication.current), enabled,
-        shape, colors, elevation, border, contentPadding, source, content)
-}
-
-@Composable internal fun OutlinedButton(
-    onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true,
-    shape: Shape = ButtonDefaults.outlinedShape, colors: ButtonColors = ButtonDefaults.outlinedButtonColors(),
-    elevation: ButtonElevation? = null, border: BorderStroke? = ButtonDefaults.outlinedButtonBorder(enabled),
-    contentPadding: PaddingValues = ButtonDefaults.ContentPadding,
-    interactionSource: MutableInteractionSource? = null, content: @Composable RowScope.() -> Unit,
-) {
-    val source = interactionSource ?: remember { MutableInteractionSource() }
-    androidx.compose.material3.OutlinedButton(onClick, modifier.indication(source, LocalIndication.current), enabled,
-        shape, colors, elevation, border, contentPadding, source, content)
-}
-
 private class LastPage(var destination: Any, var depth: Int)
 
 /** Animate only the destination. Retaining an outgoing AndroidView would keep a second input connection alive. */
@@ -238,6 +205,11 @@ internal enum class Mark(val title: Int, val mirror: Boolean = false) {
     LINK(R.string.glyph_link), LIST(R.string.glyph_list, true), NUMBERED(R.string.glyph_numbered), TODO(R.string.glyph_todo),
     DONE(R.string.glyph_done), CODE(R.string.glyph_code), CODE_BLOCK(R.string.glyph_code_block), FORMULA(R.string.glyph_formula),
     FOOTNOTE(R.string.glyph_footnote),
+    MINUS(R.string.glyph_minus), SYMBOL(R.string.glyph_symbol), DATE(R.string.glyph_date), SLOT(R.string.glyph_slot),
+    UNPIN(R.string.glyph_unpin), SCOPE(R.string.inline_scope), NEWLINE(R.string.inline_new_line, true),
+    PAUSE(R.string.glyph_pause), LISTEN(R.string.inline_listen), SHORTEN(R.string.inline_shorter),
+    FOLLOW(R.string.glyph_follow, true), INSERT(R.string.inline_write, true),
+    EXIT(R.string.glyph_exit, true),
 }
 
 @Composable internal fun Glyph(mark: Mark, color: Color, modifier: Modifier = Modifier) {
@@ -259,18 +231,46 @@ internal enum class Mark(val title: Int, val mirror: Boolean = false) {
 }
 
 @Composable internal fun IconAction(mark: Mark, label: String, enabled: Boolean = true, selected: Boolean?, onClick: () -> Unit) {
+    IconCommand(mark, label, enabled = enabled, selected = selected, onClick = onClick)
+}
+
+private object LabelPosition : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection,
+                                   popupContentSize: IntSize): IntOffset {
+        val x = (anchorBounds.center.x - popupContentSize.width / 2).coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0))
+        val y = anchorBounds.top - popupContentSize.height
+        return IntOffset(x, if (y >= 0) y else anchorBounds.bottom)
+    }
+}
+
+/** A long press only identifies the action. No navigation, focus transfer or command on release. */
+@Composable internal fun IconCommand(mark: Mark, label: String, modifier: Modifier = Modifier, enabled: Boolean = true,
+                                     primary: Boolean = false, danger: Boolean = false, selected: Boolean? = null,
+                                     onClick: () -> Unit) {
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val focused by source.collectIsFocusedAsState()
-    IconFace(mark, enabled, selected == true, focused, pressed,
-        Modifier.semantics {
-            contentDescription = label
-            if (selected != null) this.selected = selected
-        }.clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick))
+    var hint by remember(mark, label) { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics {
+        contentDescription = label
+        if (selected != null) this.selected = selected
+    }.combinedClickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button,
+        onLongClickLabel = "显示操作名称", onLongClick = { hint = true }, onClick = onClick), contentAlignment = Alignment.Center) {
+        IconFace(mark, enabled, selected == true, focused, pressed,
+            tint = when { danger -> colors.error; primary -> colors.primary; else -> colors.onSurface })
+        if (hint) {
+            LaunchedEffect(Unit) { kotlinx.coroutines.delay(1800); hint = false }
+            Popup(popupPositionProvider = LabelPosition, onDismissRequest = { hint = false }) {
+                Text(label, Modifier.widthIn(max = 260.dp).background(colors.onSurface, RoundedCornerShape(8.dp))
+                    .padding(horizontal = 12.dp, vertical = 7.dp), color = colors.surface, fontSize = 14.sp, lineHeight = 20.sp)
+            }
+        }
+    }
 }
 
 @Composable internal fun IconFace(mark: Mark, enabled: Boolean, selected: Boolean, focused: Boolean, pressed: Boolean,
-                                 modifier: Modifier = Modifier, sample: Boolean = false) {
+                                 modifier: Modifier = Modifier, sample: Boolean = false, tint: Color = MaterialTheme.colorScheme.onSurface) {
     val colors = MaterialTheme.colorScheme
     val down = if (pressed && enabled) 1f else 0f
     val pressure = if (LocalMotion.current && !sample) animateFloatAsState(down,
@@ -284,8 +284,8 @@ internal enum class Mark(val title: Int, val mirror: Boolean = false) {
         .then(if (focused && enabled) Modifier.border(2.dp, colors.primary, shape) else Modifier)
         .drawBehind { drawRoundRect(colors.onSurface.copy(.1f * (pressure?.value ?: down)), cornerRadius = CornerRadius(13.dp.toPx())) },
         contentAlignment = Alignment.Center) {
-        val ink = if (selected) colors.onSecondaryContainer else colors.onSurface
-        Glyph(mark, ink.copy(alpha = if (enabled) 1f else .38f))
+        val ink = if (selected) colors.onSecondaryContainer else tint
+        Glyph(mark, ink.copy(alpha = if (enabled) 1f else .36f), Modifier.size(21.dp))
     }
 }
 
@@ -293,7 +293,8 @@ internal enum class Mark(val title: Int, val mirror: Boolean = false) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(Mark.BACK, stringResource(R.string.glyph_back), onClick = onBack)
         Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
-        if (action.isNotBlank()) TextButton(enabled = enabled, onClick = onAction) { Text(action, fontSize = 16.sp) }
+        if (action.isNotBlank()) IconCommand(if (action == stringResource(R.string.library_recover)) Mark.COPY else Mark.SAVE,
+            action, enabled = enabled, primary = true, onClick = onAction)
     }
 }
 

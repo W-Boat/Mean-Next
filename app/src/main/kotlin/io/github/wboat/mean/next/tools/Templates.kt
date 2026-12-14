@@ -1,11 +1,9 @@
 package io.github.wboat.mean.next.tools
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -24,6 +22,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.ui.Field
+import io.github.wboat.mean.next.ui.IconCommand
+import io.github.wboat.mean.next.ui.Mark
 import java.time.LocalDateTime
 
 @Composable internal fun TemplateRow(
@@ -39,15 +39,19 @@ import java.time.LocalDateTime
             item.Face(MaterialTheme.colorScheme.onSurface)
         }
         if (deleting) {
-            Action(stringResource(R.string.tool_cancel)) { deleting = false }
-            Action(stringResource(R.string.tool_confirm_delete), onClick = remove)
+            Text(stringResource(R.string.tool_confirm_delete), Modifier.clearAndSetSemantics { }.padding(horizontal = 6.dp),
+                color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            IconCommand(Mark.CLOSE, stringResource(R.string.tool_cancel)) { deleting = false }
+            IconCommand(Mark.CHECK, stringResource(R.string.tool_confirm_delete), danger = true, onClick = remove)
         } else {
-            Action(stringResource(if (item in tools.pins) R.string.tool_unpin else R.string.tool_pins), onClick = pin)
-            Action(stringResource(R.string.tool_edit), onClick = edit)
-            Action(stringResource(R.string.tool_delete_template)) { deleting = true }
+            val pinned = item in tools.pins
+            IconCommand(if (pinned) Mark.UNPIN else Mark.PIN, stringResource(if (pinned) R.string.tool_unpin else R.string.tool_pins),
+                selected = pinned, onClick = pin)
+            IconCommand(Mark.EDIT, stringResource(R.string.tool_edit), onClick = edit)
+            IconCommand(Mark.DELETE, stringResource(R.string.tool_delete_template), danger = true) { deleting = true }
             if (tools.templates.size > 1) {
-                Action(stringResource(R.string.tool_before), enabled = index > 0) { move(-1) }
-                Action(stringResource(R.string.tool_after), enabled = index < tools.templates.lastIndex) { move(1) }
+                IconCommand(Mark.PREVIOUS, stringResource(R.string.tool_before), enabled = index > 0) { move(-1) }
+                IconCommand(Mark.NEXT, stringResource(R.string.tool_after), enabled = index < tools.templates.lastIndex) { move(1) }
             }
         }
     }
@@ -78,10 +82,10 @@ import java.time.LocalDateTime
     val hasContent = fragments.first.text.isNotEmpty() || fragments.second.text.isNotEmpty()
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Action(stringResource(R.string.tool_cancel), onClick = close)
+            IconCommand(Mark.CLOSE, stringResource(R.string.tool_cancel), onClick = close)
             Text(stringResource(if (original == null) R.string.tool_create else R.string.tool_edit_template), Modifier.weight(1f),
                 textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 15.sp)
-            Action(stringResource(R.string.tool_save), Modifier.testTag("template-save"), primary = true,
+            IconCommand(Mark.SAVE, stringResource(R.string.tool_save), Modifier.testTag("template-save"), primary = true,
                 enabled = error == null && hasContent && validTemplate(title, left, right)) {
                 save(ToolKey.template(title, left, right, wrap))
             }
@@ -91,15 +95,11 @@ import java.time.LocalDateTime
             Field(name, stringResource(R.string.tool_name), Modifier.testTag("template-name")) { name = it }
             Field(left, stringResource(R.string.tool_left_text), Modifier.testTag("template-left"), singleLine = false) { left = it }
             Field(right, stringResource(R.string.tool_right_text), Modifier.testTag("template-right"), singleLine = false) { right = it }
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-                listOf(true, false).forEach { keep ->
-                    val active = keep == wrap
-                    Action(stringResource(if (keep) R.string.tool_wrap else R.string.tool_replace),
-                        Modifier.semantics { selected = active }.then(if (active) Modifier.background(colors.primary.copy(.09f),
-                            RoundedCornerShape(10.dp)) else Modifier), primary = active) { wrap = keep }
-                }
-                Action(stringResource(R.string.tool_date), Modifier.testTag("template-date")) { left += DATE_EXAMPLE }
-                Action(stringResource(R.string.tool_add_slot), Modifier.testTag("template-slot")) { right += SLOT }
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                ToolSegments(listOf(R.string.tool_wrap, R.string.tool_replace), if (wrap) 0 else 1, "template-mode") { wrap = it == 0 }
+                Spacer(Modifier.width(8.dp))
+                IconCommand(Mark.DATE, stringResource(R.string.tool_date), Modifier.testTag("template-date")) { left += DATE_EXAMPLE }
+                IconCommand(Mark.SLOT, stringResource(R.string.tool_add_slot), Modifier.testTag("template-slot")) { right += SLOT }
             }
             val description = stringResource(R.string.tool_preview)
             val marker = stringResource(R.string.tool_marker)
