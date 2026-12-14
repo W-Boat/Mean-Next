@@ -69,6 +69,15 @@ class ToolHostTest {
             assertNull(s.question)
             host.run(editing.single { it.command == Command.UNDO })
             assertEquals("# 雨#", paper.editableText.toString())
+            paper.changed = { at, removed, text -> s.edit(at, removed, text) }
+            paper.setSelection(0, paper.length())
+            ime.commitText("云开了。", 1)
+            ime.commitText("#", 1)
+            host.run(punctuation.single { it.label == "“”" })
+            shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+            assertEquals("云开了。#“”", m.snapshot())
+            assertEquals(m.snapshot(), paper.editableText.toString())
+            assertEquals(6, paper.selectionEnd)
         } finally {
             controller.pause().stop().destroy()
         }
