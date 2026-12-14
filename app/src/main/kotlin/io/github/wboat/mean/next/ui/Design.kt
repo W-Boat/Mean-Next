@@ -36,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -204,8 +205,9 @@ private class LastPage(var destination: Any, var depth: Int)
         if (slide.value != 0f) slide.animateTo(0f, tween(if (slide.value > 0f) 245 else 195, easing = LinearOutSlowInEasing))
     }
     if (!motion) return this
+    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
     return graphicsLayer {
-        translationX = slide.value * minOf(size.width * .055f, 24.dp.toPx()) * if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
+        translationX = slide.value * minOf(size.width * .055f, 24.dp.toPx()) * direction
         alpha = 1f - .38f * abs(slide.value)
     }
 }

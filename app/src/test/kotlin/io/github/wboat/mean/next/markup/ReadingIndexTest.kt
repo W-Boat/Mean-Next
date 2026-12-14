@@ -66,6 +66,7 @@ class ReadingIndexTest {
         val code = index.dropLast(1)
         assertTrue(code.size > 1)
         assertTrue(code.all { it.kind == ReadingKind.CODE && it.end - it.start <= 1536 })
+        assertTrue(code.all { raw.substring(it.start, it.end).count { ch -> ch == '\n' } < 48 })
         for (block in code) assertEquals(body, raw.substring(block.group, block.limit))
         assertEquals(ReadingKind.PARAGRAPH, index.last().kind)
         val open = "~~~\n# 甲\n**乙**"

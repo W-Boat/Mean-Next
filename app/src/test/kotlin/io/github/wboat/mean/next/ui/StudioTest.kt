@@ -192,7 +192,7 @@ class StudioTest {
             return found
         }
 
-        fun touch(label: String, swipeDp: Int = 0) {
+        fun touch(label: String, swipeDp: Int = 0, reverse: Boolean = false) {
             val point = node(label).boundsInRoot.center
             val start = SystemClock.uptimeMillis()
             fun dispatch(action: Int, offset: Float) {
@@ -209,7 +209,11 @@ class StudioTest {
                 dispatch(MotionEvent.ACTION_MOVE, dx * step / 4f)
             }
             elapse(16)
-            dispatch(MotionEvent.ACTION_UP, dx)
+            if (reverse) {
+                dispatch(MotionEvent.ACTION_MOVE, 0f)
+                elapse(16)
+            }
+            dispatch(MotionEvent.ACTION_UP, if (reverse) 0f else dx)
             settle()
         }
 
@@ -501,6 +505,31 @@ class StudioTest {
         assertEquals("甲\n乙\n\n丙\n", outputText(value, false, true))
         assertEquals("　　甲\n\n　乙\n\n丙\n", outputText(value, true, false))
         assertEquals("甲\n\n乙\n\n丙\n", outputText(value, true, true))
+    }
+
+    @Test fun inlineNestedImeCommitCannotSendAndReversingSwipeDoesNotAdopt() {
+        render(handwritten(passage, Preferences(motion = false))) {
+            native.setSelection(0, 3)
+            native.requestRewrite()
+            val question = requireNotNull(app.question)
+            val input = requireNotNull(instruction().onCreateInputConnection(EditorInfo()))
+            input.beginBatchEdit(); input.beginBatchEdit()
+            input.setComposingText("gai", 1)
+            input.performEditorAction(EditorInfo.IME_ACTION_SEND)
+            assertTrue(question.preediting)
+            input.commitText("改", 1)
+            input.endBatchEdit()
+            input.performEditorAction(EditorInfo.IME_ACTION_SEND)
+            assertTrue(question.preediting)
+            input.endBatchEdit()
+            assertEquals("改", question.input)
+            assertFalse(app.connecting || question.preediting || question.running)
+            complete(question, "候车大厅")
+            touch("complete-answer", 80, reverse = true)
+            assertSame(question, app.question)
+            assertEquals(passage, native.editableText.toString())
+            assertTrue(app.marks.isEmpty())
+        }
     }
 
     @Test fun renderWritingJourney() {

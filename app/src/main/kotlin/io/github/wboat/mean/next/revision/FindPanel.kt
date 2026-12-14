@@ -96,7 +96,8 @@ internal class FindInput(selection: String) {
                 if (count > 0) {
                     val announce = stringResource(R.string.revision_announce, current + 1, count)
                     Text(stringResource(R.string.revision_count, current + 1, count),
-                        Modifier.padding(horizontal = 8.dp).testTag("find-count").clearAndSetSemantics {
+                        Modifier.padding(horizontal = 8.dp).clearAndSetSemantics {
+                            this[SemanticsProperties.TestTag] = "find-count"
                             contentDescription = announce
                             liveRegion = LiveRegionMode.Polite
                         }, color = colors.primary, fontSize = 14.sp)

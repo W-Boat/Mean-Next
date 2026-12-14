@@ -102,8 +102,8 @@ internal fun ReadingPaper(
             else -> 22.dp
         }
         SelectionContainer {
-            LazyColumn(Modifier.fillMaxSize().padding(horizontal = margin), state = page.list,
-                contentPadding = PaddingValues(top = 16.dp, bottom = 48.dp)) {
+            LazyColumn(Modifier.fillMaxSize().padding(start = margin, end = margin, top = 16.dp), state = page.list,
+                contentPadding = PaddingValues(bottom = 48.dp)) {
                 items(blocks.size, key = { blocks[it].start }, contentType = { blocks[it].kind }) { index ->
                     val block = blocks[index]
                     val next = blocks.getOrNull(index + 1)

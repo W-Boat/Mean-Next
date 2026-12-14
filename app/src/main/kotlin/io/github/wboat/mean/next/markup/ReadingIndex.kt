@@ -13,6 +13,8 @@ internal data class ReadingBlock(
 
 private const val CHUNK = 1536
 private const val COLUMNS = 24
+private const val MAX_ROWS = 48
+private const val MAX_BLOCKS = 50_000
 
 private fun String.lineEnd(at: Int) = indexOf('\n', at).let { if (it == -1) length else it }
 private fun String.trimCr(end: Int) = if (getOrNull(end - 1) == '\r') end - 1 else end
@@ -27,11 +29,18 @@ internal fun readingIndex(source: String, markdown: Boolean, check: () -> Unit =
             check()
             var to = minOf(at + CHUNK, end)
             if (to < end && source[to].isLowSurrogate()) to--
-            if (kind == ReadingKind.CODE && to < end) {
-                val split = source.substring(at, to).lastIndexOf('\n')
-                if (split > 0) to = at + split
+            if (kind == ReadingKind.CODE || kind == ReadingKind.PLAIN) {
+                var lines = 0
+                var split = -1
+                for (i in at until to) {
+                    if (source[i] != '\n') continue
+                    split = i
+                    if (++lines == MAX_ROWS) break
+                }
+                if (lines == MAX_ROWS || to < end && split > at) to = split
             }
-            result += ReadingBlock(at, to, kind, start, end)
+            val last = if (to < end && source[to] == '\n') source.trimCr(to).coerceAtLeast(at) else to
+            result += ReadingBlock(at, last, kind, start, end)
             at = if (to < end && source[to] == '\n') to + 1 else to
         } while (at < end)
     }
@@ -45,6 +54,11 @@ internal fun readingIndex(source: String, markdown: Boolean, check: () -> Unit =
     var at = 0
     while (at <= source.length) {
         check()
+        // Dense newline-only inputs must not create one retained object per character.
+        if (result.size >= MAX_BLOCKS) {
+            chunks(at, source.length, ReadingKind.PLAIN)
+            break
+        }
         val next = source.lineEnd(at)
         val end = source.trimCr(next).coerceAtLeast(at)
         if (markdown && boundary(at, end)) {
@@ -70,7 +84,7 @@ internal fun readingIndex(source: String, markdown: Boolean, check: () -> Unit =
                     val group = at
                     result += ReadingBlock(at, end, ReadingKind.TABLE, group, columns = columns)
                     at = divider + 1
-                    while (at < source.length) {
+                    while (at < source.length && result.size < MAX_BLOCKS) {
                         check()
                         val line = source.lineEnd(at)
                         val last = source.trimCr(line)

@@ -114,6 +114,7 @@
     <string name="inline_send_selected">停笔 %1$d 秒发送，只带所选回答</string>
     <string name="inline_send_last">停笔 %1$d 秒发送，只带上次回答</string>
     <string name="inline_scope">发送范围</string>
+    <string name="inline_intent">%1$s · %2$s</string>
     <string name="inline_scope_hide">收起发送范围</string>
     <string name="inline_incomplete">回答未完成，暂时不能写入正文。</string>
     <string name="inline_rewrite_hint">改写要求（可留空）</string>

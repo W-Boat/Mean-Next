@@ -43,7 +43,6 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -267,8 +266,12 @@ import kotlin.math.roundToInt
                 InlineAction(scopeLabel, Modifier.testTag("inline-scope").widthIn(max = 132.dp), enabled = available, click = ::toggle)
             }
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(summary, Modifier.weight(1f).padding(vertical = 5.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
-                fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurfaceVariant)
+            Box(Modifier.weight(1f).heightIn(min = 48.dp)
+                .clickable(enabled = available, role = Role.Button, onClickLabel = scopeLabel, onClick = ::toggle),
+                contentAlignment = Alignment.CenterStart) {
+                Text(scopeSummary(q, summary), Modifier.padding(vertical = 5.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                    fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurfaceVariant)
+            }
             InlineAction(scopeLabel, Modifier.testTag("inline-scope").widthIn(max = 132.dp), enabled = available, click = ::toggle)
         }
         InlineOptions(s.expanded, motion) { RequestDetails(s, q, draft, onLiteral, onKeep) }
@@ -310,13 +313,20 @@ internal class DraftInput {
             onRestore = {
                 if (!active() || q.literal.isEmpty()) false else { literal(); true }
             }
+            var wasPaused = false
             compositionChanged = { composing ->
                 if (active()) {
+                    if (composing) wasPaused = q.countdown == 0
                     s.preedit(q, composing)
-                    if (!isFocused || !hasWindowFocus()) s.pauseChat(q)
+                    // Selection-only and empty IME batches must not resume a manually paused follow-up.
+                    // A real committed change schedules its own countdown in changeInput below.
+                    if (!isFocused || !hasWindowFocus() || !composing && wasPaused) s.pauseChat(q)
                 }
             }
-            lostFocus = { if (active()) s.pauseChat(q) }
+            lostFocus = {
+                wasPaused = true
+                if (active()) s.pauseChat(q)
+            }
             changed = { value ->
                 if (active() && q.input != value) {
                     s.changeInput(q, value)
@@ -449,7 +459,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val native = super.onCreateInputConnection(outAttrs) ?: return null
-        val id = ++connectionId
+        val generation = ++connectionId
         if (batchDepth > 0) {
             batchDepth = 0
             syncDraft()
@@ -458,13 +468,13 @@ internal class InstructionEdit(context: Context) : EditText(context) {
         outAttrs.imeOptions = outAttrs.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION.inv()
         return object : InputConnectionWrapper(native, false) {
             override fun beginBatchEdit(): Boolean {
-                if (id != connectionId || !super.beginBatchEdit()) return false
+                if (generation != connectionId || !super.beginBatchEdit()) return false
                 batchDepth++
                 if (batchDepth == 1) syncDraft()
                 return true
             }
             override fun endBatchEdit(): Boolean {
-                if (id != connectionId || batchDepth == 0) return false
+                if (generation != connectionId || batchDepth == 0) return false
                 return try { super.endBatchEdit() } finally {
                     batchDepth--
                     if (batchDepth == 0) syncDraft()
@@ -472,7 +482,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
             }
             override fun closeConnection() {
                 super.closeConnection()
-                if (id == connectionId) {
+                if (generation == connectionId) {
                     connectionId++
                     batchDepth = 0
                     syncDraft()
@@ -481,7 +491,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
             }
             // Wait for the IME to finish applying both the text and the composing spans.
             private fun updateText(edit: () -> Boolean): Boolean {
-                if (id != connectionId) return false
+                if (generation != connectionId) return false
                 replacing = true
                 return try { edit() } finally { replacing = false; syncDraft() }
             }
@@ -494,21 +504,23 @@ internal class InstructionEdit(context: Context) : EditText(context) {
             override fun setComposingRegion(start: Int, end: Int, textAttribute: TextAttribute?): Boolean =
                 updateText { super.setComposingRegion(start, end, textAttribute) }
             override fun finishComposingText(): Boolean {
-                if (id != connectionId) return false
+                if (generation != connectionId) return false
                 if (!composing && !preedit) return super.finishComposingText()
                 return updateText { super.finishComposingText() }
             }
-            override fun performEditorAction(editorAction: Int): Boolean =
-                id == connectionId && (if (editorAction == EditorInfo.IME_ACTION_SEND || editorAction == EditorInfo.IME_ACTION_DONE) enter()
-                else super.performEditorAction(editorAction))
+            override fun performEditorAction(editorAction: Int): Boolean {
+                if (generation != connectionId) return false
+                return if (editorAction == EditorInfo.IME_ACTION_SEND || editorAction == EditorInfo.IME_ACTION_DONE) enter()
+                    else super.performEditorAction(editorAction)
+            }
             override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean =
-                if (text.toString() == "\n") id == connectionId && enter() else updateText { super.commitText(text, newCursorPosition) }
+                if (text.toString() == "\n") generation == connectionId && enter() else updateText { super.commitText(text, newCursorPosition) }
             override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
-                if (text.toString() == "\n") id == connectionId && enter() else updateText { super.commitText(text, newCursorPosition, textAttribute) }
+                if (text.toString() == "\n") generation == connectionId && enter() else updateText { super.commitText(text, newCursorPosition, textAttribute) }
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
-                id == connectionId && beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingText(beforeLength, afterLength) }
+                generation == connectionId && beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingText(beforeLength, afterLength) }
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
-                id == connectionId && beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingTextInCodePoints(beforeLength, afterLength) }
+                generation == connectionId && beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingTextInCodePoints(beforeLength, afterLength) }
         }
     }
 }
@@ -652,12 +664,18 @@ internal class InstructionEdit(context: Context) : EditText(context) {
                 cue > 0 -> R.string.inline_swipe_right
                 else -> R.string.inline_swipe_left
             }, if (cue > 0) rightLabel else leftLabel)
-            Box(Modifier.matchParentSize()) {
-                Text(label, Modifier.align(Alignment.TopCenter).offset { IntOffset(0, (anchor.intValue - 20.dp.roundToPx()).coerceAtLeast(0)) }
+            Layout(modifier = Modifier.matchParentSize(), content = {
+                Text(label, Modifier
                     .testTag("inline-swipe").semantics { liveRegion = LiveRegionMode.Polite }
                     .background(if (abs(cue) == 2) colors.secondaryContainer else colors.surfaceVariant, RoundedCornerShape(12.dp))
                     .padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 14.sp, lineHeight = 20.sp,
                     fontWeight = FontWeight.Medium, color = if (abs(cue) == 2) colors.onSecondaryContainer else colors.onSurface)
+            }) { children, bounds ->
+                val tip = children.single().measure(bounds.copy(minWidth = 0, minHeight = 0))
+                layout(bounds.maxWidth, bounds.maxHeight) {
+                    val top = (anchor.intValue - tip.height / 2).coerceIn(0, bounds.maxHeight - tip.height)
+                    tip.placeRelative((bounds.maxWidth - tip.width) / 2, top)
+                }
             }
         }
     }

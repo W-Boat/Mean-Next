@@ -46,6 +46,13 @@ class FormattingTest {
         assertEquals(raw, book.snapshot())
     }
 
+    @Test fun chineseTitleRemainsAHeadingWhenSpacingArabicNumerals() {
+        val raw = "第1章 初雪\n第 2 章 立春\n第一回见他，是在下雪的晚上。"
+        val text = raw.applyEdits(raw.formatEdits(false, Bounds(0, raw.length), rules))
+        assertEquals(listOf("第 1 章 初雪", "第 2 章 立春"), text.outline(false).map { it.title })
+        assertTrue(text.formatEdits(false, Bounds(0, text.length), rules).isEmpty())
+    }
+
     @Test fun markdownOnlyFormatsProseAndRetainsHardBreaksAndNestedUrls() {
         val untouched = "# 第A章\n> 摘A录\n- 列B表\n    代C码  \n甲A|乙B\n---|---\n中A|文B\n" +
             "~~~kt\n  字A  \n\n\n~~~\n[ref]: https://a.cn/字B\n"

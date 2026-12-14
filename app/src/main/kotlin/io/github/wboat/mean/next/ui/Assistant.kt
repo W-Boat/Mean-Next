@@ -2,6 +2,7 @@ package io.github.wboat.mean.next.ui
 
 import android.animation.ValueAnimator
 import android.app.Application
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.expandVertically
@@ -101,7 +102,11 @@ internal fun requestSummary(s: Studio, q: Question): String {
             if (!q.continuous && !q.quick && s.guidance.isNotBlank()) add(app.getString(R.string.inline_with_prefs))
             if (q.includeQuote && q.quote.isNotBlank()) add(app.getString(R.string.inline_with_quote))
             add(p.model)
-            if (q.includeQuote && q.quote.isNotBlank()) add(app.getString(R.string.inline_quote_text, q.quote))
+            if (q.includeQuote && q.quote.isNotBlank()) {
+                // Expanded scope below shows the exact passage. Avoid laying out all 16K characters while typing.
+                val excerpt = if (q.quote.length <= 96) q.quote else q.quote.take(96).dropLastWhile { it.isHighSurrogate() } + "…"
+                add(app.getString(R.string.inline_quote_text, excerpt))
+            }
         }.joinToString(" · ")
     }
 }
@@ -112,7 +117,7 @@ internal fun requestSummary(s: Studio, q: Question): String {
 ) {
     val p = s.prefs
     fun modify(action: () -> Unit) {
-        if (s.question !== q || s.blocked || !draft.ready()) return
+        if (s.question !== q || s.blocked || !s.expanded || !draft.ready() || s.route != Route.PAPER || s.connecting) return
         s.pauseChat(q)
         action()
     }
@@ -172,6 +177,12 @@ private val kinds = mapOf("讨论" to R.string.inline_discussion, "续写" to R.
 private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.string.inline_rhetorical,
     "备选" to R.string.inline_options, "展开" to R.string.inline_expand)
 
+@Composable internal fun scopeSummary(q: Question, summary: String): String {
+    val intent = if (q.rewrite) R.string.glyph_rewrite else kinds[q.kind]
+    return if (intent == null || q.kind == "讨论" || q.quietOnly) summary
+    else stringResource(R.string.inline_intent, stringResource(intent), summary)
+}
+
 @Composable private fun Choice(label: String, active: Boolean, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     InlineAction(label, Modifier.semantics { selected = active }.background(
@@ -186,6 +197,13 @@ private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.stri
     var feedback by remember(q) { mutableStateOf(false) }
     val quoted = q.includeQuote && q.quote.isNotBlank()
     val canCompare = quoted || q.input.isNotBlank()
+    BackHandler(more && enabled) {
+        when {
+            feedback -> feedback = false
+            compare -> compare = false
+            else -> more = false
+        }
+    }
     FlowRow(Modifier.fillMaxWidth()) {
         actions()
         if (canCompare || s.sensing) {

@@ -8,6 +8,7 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
+import android.view.View
 import androidx.core.graphics.ColorUtils
 import io.github.wboat.mean.next.ui.Mark
 import io.github.wboat.mean.next.ui.drawGlyph
@@ -143,7 +144,7 @@ internal class SelectionMenu(private val host: PaperEdit) {
                 else -> Mark.COPY
             }
             icon.set(cx - 26 * dp, cy - 8 * dp, cx - 10 * dp, cy + 8 * dp)
-            drawGlyph(canvas, mark, icon, brush.color)
+            drawGlyph(canvas, mark, icon, brush.color, rtl = host.layoutDirection == View.LAYOUT_DIRECTION_RTL)
             canvas.drawText(item.label, cx + 9 * dp, cy - (brush.ascent() + brush.descent()) / 2, brush)
         }
         canvas.restoreToCount(saved)

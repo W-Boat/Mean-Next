@@ -16,7 +16,7 @@ private fun Int.asciiWord() = this in 48..57 || this in 65..90 || this in 97..12
 private fun Int.han() = Character.UnicodeScript.of(this) == Character.UnicodeScript.HAN
 
 private fun String.blockSyntax(): Boolean {
-    if (indentedCode() || '|' in this) return true
+    if (indentedCode()) return true
     val body = trimStart()
     if (body.isEmpty()) return false
     if (body.first() in "#><" || body.startsWith("[") && "]:" in body) return true
@@ -103,7 +103,7 @@ internal fun String.formatEdits(
             }
             return@walkLines
         }
-        if (markdown && (line.blockSyntax() || underlineLevel(next) > 0)) return@walkLines
+        if ('|' in line || markdown && (line.blockSyntax() || underlineLevel(next) > 0)) return@walkLines
         if (start >= bounds.start && inline.ticks == 0 && rules.indent != Indent.Keep && line.trimStart().chapterLevel() == 0) {
             val first = line.indexOfFirst { !it.horizontal() }
             val prefix = if (rules.indent == Indent.Two) "　　" else ""
