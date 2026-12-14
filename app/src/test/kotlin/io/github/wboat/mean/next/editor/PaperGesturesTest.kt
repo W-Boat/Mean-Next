@@ -51,6 +51,7 @@ class SelectionTargetsTest {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class PaperGesturesTest {
     private fun editor() = PaperEdit(ApplicationProvider.getApplicationContext()).apply {
+        layoutParams = android.view.ViewGroup.LayoutParams(350, 440)
         val value = "一行\n二行\n三行\n四行\nselected text"
         load(value, value.length, value.indexOf('s'))
         fun exact(px: Int) = View.MeasureSpec.makeMeasureSpec(px, View.MeasureSpec.EXACTLY)

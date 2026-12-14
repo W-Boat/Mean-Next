@@ -230,7 +230,8 @@ private class PaperHost {
                             }
                             onCopy = { if (current() === this && hasSelection()) s.copyText(); true }
                             onCut = {
-                                if (s.hasSelection && !s.typing && !s.deskBusy && !s.blocked && s.copyText()) {
+                                if (current() === this && hasSelection() && s.hasSelection && !s.typing && !s.deskBusy && !s.blocked &&
+                                    !s.inlineVisible && s.copyText(verbatim = true)) {
                                     val a = minOf(m.start, m.end)
                                     s.replace(a, maxOf(m.start, m.end), "", a, a)?.let(::applyPatch)
                                 }
@@ -308,7 +309,7 @@ private class PaperHost {
                             view.literalAt = p.literalAt || unavailable
                             view.literalHash = p.literalHash || unavailable
                             view.appearance(colors.onSurface.toArgb(), colors.surface.toArgb(), colors.primary.toArgb(),
-                                p.size, p.spacing, p.breathe, p.motion, p.serif)
+                                p.size, p.spacing, p.breathe, p.motion, p.serif, with(density) { p.size.sp.toPx() })
                             view.configureInput(p, s.markdown)
                             view.decorate(p, p.focus, s.hasSelection || inline || desk.isNotEmpty() || s.toolsOpen)
                             view.paragraphGap(if (p.rules == 0) p.gap else 0)

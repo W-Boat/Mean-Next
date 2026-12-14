@@ -627,16 +627,17 @@ class PaperEdit(context: Context) : EditText(context) {
     fun appearance(
         ink: Int, paper: Int, accent: Int, sizeSp: Float, lineHeight: Float,
         breathe: Boolean, motion: Boolean, serif: Boolean,
+        pixels: Float = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, sizeSp, resources.displayMetrics),
     ) {
         if (currentTextColor != ink) setTextColor(ink)
         val highlight = Color.argb(55, Color.red(accent), Color.green(accent), Color.blue(accent))
         if (highlightColor != highlight) highlightColor = highlight
         val face = if (serif) pageFont else Typeface.DEFAULT
-        if (typeface != face || lastSize != sizeSp || lastHeight != lineHeight) {
+        if (typeface != face || lastSize != pixels || lastHeight != lineHeight) {
             if (typeface != face) typeface = face
-            if (lastSize != sizeSp) setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+            if (lastSize != pixels) setTextSize(TypedValue.COMPLEX_UNIT_PX, pixels)
             setLineHeight((textSize * lineHeight).roundToInt())
-            lastSize = sizeSp
+            lastSize = pixels
             lastHeight = lineHeight
             caret.reset()
         }

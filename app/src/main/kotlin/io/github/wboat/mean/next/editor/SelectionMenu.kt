@@ -23,8 +23,9 @@ internal class SelectionTargets(val x: Float, val y: Float, width: Float, height
 
     init {
         if (width >= 220 * dp && height >= 168 * dp) {
-            for (offset in intArrayOf(0, 28, -28, 56, -56)) {
-                val cx = (x + offset * dp).coerceIn(110 * dp, width - 110 * dp)
+            val base = x.coerceIn(110 * dp, width - 110 * dp)
+            for (offset in intArrayOf(0, 28, -28, 44, -44, 60, -60)) {
+                val cx = (base + offset * dp).coerceIn(110 * dp, width - 110 * dp)
                 val cy = y.coerceIn(84 * dp, height - 84 * dp)
                 items += Target("rewrite", "改写", cx, cy - 60 * dp)
                 items += Target("continue", "续写", cx + 76 * dp, cy)

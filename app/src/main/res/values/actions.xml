@@ -125,7 +125,7 @@
     <string name="inline_no_run">无法代为执行，可改为讨论</string>
     <string name="inline_local">只在本机陪伴，不联网</string>
     <string name="inline_offline">已开启完全离线，要求留在本机</string>
-    <string name="inline_no_model">先连接模型，再确认发送</string>
+    <string name="inline_no_model">连接后再确认发送</string>
     <string name="inline_with_answer">含所选回答</string>
     <string name="inline_with_prefs">含偏好</string>
     <string name="inline_with_quote">含原句</string>

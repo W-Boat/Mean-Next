@@ -270,7 +270,8 @@ import kotlin.math.roundToInt
             Box(Modifier.weight(1f).heightIn(min = 48.dp)
                 .clickable(enabled = available, role = Role.Button, onClickLabel = scopeLabel, onClick = ::toggle),
                 contentAlignment = Alignment.CenterStart) {
-                Text(scopeSummary(q, summary), Modifier.padding(vertical = 5.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+                Text(if (connect) summary else scopeSummary(q, summary), Modifier.padding(vertical = 5.dp),
+                    maxLines = if (LocalDensity.current.fontScale > 1.3f) 4 else 2, overflow = TextOverflow.Ellipsis,
                     fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurfaceVariant)
             }
             InlineAction(scopeLabel, Modifier.testTag("inline-scope").widthIn(max = 132.dp), enabled = available, click = ::toggle)

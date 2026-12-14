@@ -347,12 +347,12 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     fun snapshotForTools() = book?.snapshot().orEmpty()
     fun highlight(matches: List<IntRange>, current: Int) { deskHost?.highlight(matches, current) }
 
-    fun copyText(full: Boolean = false): Boolean {
+    fun copyText(full: Boolean = false, verbatim: Boolean = full): Boolean {
         val m = book ?: return false
         if (composing || !m.hasCompleteUtf16) return false
         val raw = if (full || !hasSelection) m.snapshot() else m.target().text
         if (raw.isEmpty()) return false
-        val safe = outputText(raw, !full && prefs.copyGap, !full && prefs.copyTrim)
+        val safe = outputText(raw, !verbatim && prefs.copyGap, !verbatim && prefs.copyTrim)
         val copied = copyPassage(getApplication<Application>(), safe, privatePaper)
         if (!copied) message = "复制未完成，请选择较短的段落或另存全文。"
         return copied
@@ -385,7 +385,11 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         val edits = listOf(TextChange(at, end, value))
         val action = { replace(at, end, value, position, position, emptyList()) }
         if (m.exceedsUndoLimit(edits) || end - at > 3000) protectedChanges(m) {
-            m.applyChanges(edits)?.also { dirty(m) }
+            m.applyChanges(edits)?.let { patch ->
+                m.select(position, position)
+                dirty(m)
+                patch.copy(start = position, end = position)
+            }
         }
         else { val patch = action(); closeDesk(); patch?.let { deskHost?.apply(it) } }
     }
@@ -1259,6 +1263,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             message = "导出选择已失效，请重新选择。"; return
         }
         val order = ids.toList()
+        val options = prefs
         work("导出未完成，请忽略未写完的文件。原文仍在本机。") {
             withContext(Dispatchers.IO) {
                 val stream = getApplication<Application>().contentResolver.openOutputStream(destination, "wt")
@@ -1266,7 +1271,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
                     order.forEachIndexed { i, id ->
                         val draft = Writes.submit { notebook.load(id) }.await()
                         if (i > 0) out.write(if (markdown) "\n\n---\n\n" else "\n\n\n")
-                        out.write(draft.text)
+                        out.write(if (markdown) draft.text else outputText(draft.text, options.exportGap, options.exportTrim))
                     }
                 }
             }

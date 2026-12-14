@@ -217,6 +217,10 @@ class StudioTest {
             settle()
         }
 
+        fun awaitNode(label: String) {
+            await { settle(); runCatching { node(label) }.isSuccess }
+        }
+
         fun complete(q: Question, text: String) {
             assertSame(q, app.question)
             assertFalse(app.prefs.connected || q.running)
@@ -324,7 +328,7 @@ class StudioTest {
             node("desk-read")
             draw("31-desk")
             touch("desk-outline")
-            repeat(3) { settle() }
+            awaitNode("到站")
             node("outline-list")
             draw("32-outline")
             touch("到站")
@@ -384,6 +388,7 @@ class StudioTest {
             await { !app.blocked }; settle()
             assertEquals(original, app.preview?.text)
             assertEquals(changed, app.historyCurrent?.text)
+            awaitNode("history-ready")
             node("history-diff")
             draw("40-history-diff")
         }
@@ -529,6 +534,61 @@ class StudioTest {
             assertSame(question, app.question)
             assertEquals(passage, native.editableText.toString())
             assertTrue(app.marks.isEmpty())
+        }
+    }
+
+    @Test fun paperSettingsReturnToTheExactDraft() {
+        render(handwritten(passage, Preferences(motion = false))) {
+            native.setSelection(8, 3)
+            touch("本篇文稿"); touch("desk-paper")
+            touch("纸面排版"); node("正文"); draw("54-paper-settings")
+            touch("返回"); touch("键盘偏好"); node("成对补全"); draw("55-input-settings")
+            touch("返回"); touch("专注与动效"); node("专注范围"); draw("56-focus-settings")
+            touch("返回"); touch("字数与输出"); node("计入标点"); draw("57-output-settings")
+            touch("返回"); touch("返回")
+            assertEquals(passage, native.editableText.toString())
+            assertEquals(8, native.selectionStart)
+            assertEquals(3, native.selectionEnd)
+        }
+    }
+
+    @Test fun inlineScopeAndReviewAreLocalUntilExplicitSend() {
+        render(handwritten(passage, Preferences(motion = false))) {
+            native.setSelection(0, 11); native.requestRewrite()
+            instruction().editableText.append("保留七分钟这个细节")
+            val q = requireNotNull(app.question)
+            touch("inline-scope"); node("inline-convert"); draw("58-scope")
+            touch("inline-scope")
+            complete(q, "候车室里，钟慢了七分钟。")
+            touch("inline-more"); touch("inline-compare"); draw("59-review")
+            assertEquals(passage, native.editableText.toString())
+            assertNull(q.worker)
+        }
+    }
+
+    @Test fun longPasteCollapsesTheSelectionAndCutPreservesWhitespace() {
+        val original = "　　候车室\n" + "雨".repeat(3200)
+        render(handwritten(original, Preferences(copyTrim = true, motion = false))) {
+            native.setSelection(0, 5)
+            assertTrue(native.onTextContextMenuItem(android.R.id.cut))
+            val clipboard = requireNotNull(host.context.getSystemService(android.content.ClipboardManager::class.java))
+            assertEquals(original.take(5), clipboard.primaryClip?.getItemAt(0)?.text.toString())
+            applyPatch(requireNotNull(app.undo()))
+            native.setSelection(original.length, 0)
+            assertTrue(app.pasteText("后来"))
+            app.confirmPaste(false); await { !app.deskBusy }; settle()
+            assertEquals("后来", native.editableText.toString())
+            assertEquals(2, native.selectionStart); assertEquals(2, native.selectionEnd)
+            applyPatch(requireNotNull(app.undo()))
+            assertEquals(original, native.editableText.toString())
+        }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w390dp-h740dp-port-xhdpi")
+    fun largeNightPaper() {
+        render(handwritten(passage, Preferences(dark = true, motion = false, gap = 8)), fontScale = 1.5f) {
+            assertTrue(native.textSize > 18 * host.resources.displayMetrics.density)
+            draw("60-night-large")
         }
     }
 
@@ -776,6 +836,7 @@ class StudioTest {
             app.viewVersion(app.versions.first().key)
             await { !app.blocked }
             assertEquals(passage, app.preview?.text)
+            awaitNode("history-ready")
             draw("15-history-preview")
             app.recover()
             await { !app.blocked }
