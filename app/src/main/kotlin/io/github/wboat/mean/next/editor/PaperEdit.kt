@@ -577,7 +577,8 @@ class PaperEdit(context: Context) : EditText(context) {
         if (!listening || changingText || editing || spacing || pendingViewport != null) return
         val lines = layout ?: return
         val at = if (spaceAt in 0..lines.text.length) spaceAt else selectionEnd
-        if (at !in 0..lines.text.length || lines.lineCount == 0) return
+        if (at !in 0..lines.text.length || lines.lineCount == 0 ||
+            lines.getLineEnd(lines.lineCount - 1) != lines.text.length) return
         val line = lines.getLineForOffset(at)
         val origin = (extendedPaddingTop - scrollY).toFloat()
         val extra = inlineSpace?.extra(editableText, lines, line) ?: 0

@@ -27,15 +27,20 @@ import java.util.UUID
 internal enum class Route { PAPER, LIBRARY, SETTINGS, CONNECTION, PARTNER }
 internal enum class SaveState { BLANK, EDITED, WRITING, SAVED, FAILED }
 
+/** Only the chosen answer is eligible as the next parent. Questions stay in this session. */
+internal data class ConversationTurn(val prompt: String, val answer: String)
+
 /** The immutable target is never rebased onto another document or a later edit. */
 internal class Question(
     val target: Passage, val rewrite: Boolean, val quote: String = target.text,
     typed: Boolean = false, val auto: Boolean = false, val hint: String = "",
     val parent: String = "", val reversed: Boolean = false,
     val situation: String = "", val quick: Boolean = false,
-    val thread: List<String> = emptyList(), val continuous: Boolean = false,
+    val history: List<ConversationTurn> = emptyList(), val continuous: Boolean = false,
     val originalRewrite: Boolean = rewrite,
 ) {
+    val thread = history.map { it.answer }
+    fun currentTurn() = ConversationTurn(input, chosen)
     var countdown by mutableIntStateOf(0)
     var preediting by mutableStateOf(false)
     var countdownJob: Job? = null
@@ -56,8 +61,8 @@ internal class Question(
     var cardStep by mutableIntStateOf(3)
     var cardScroll = 0
     var inCard by mutableStateOf(false)
-    val docked: Boolean get() = !stale && (inCard || surface != null || (complete || running) &&
-        (style == "展开" || style == "A2UI" || style != "备选" && (answer.length >= 180 || answer.count { it == '\n' } >= 5)))
+    val docked: Boolean get() = !stale && (inCard || surface != null || style == "展开" || style == "A2UI" ||
+        (complete || running) && style != "备选" && (answer.length >= 180 || answer.count { it == '\n' } >= 5))
     var error by mutableStateOf("")
     var running by mutableStateOf(false)
     var complete by mutableStateOf(false)
@@ -1075,23 +1080,37 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         inlineVisible = true
     }
     fun reopen() { question?.let(::detail) }
+    fun openCard() {
+        if (blocked || composing || connecting || route != Route.PAPER || desk.isNotEmpty()) return
+        if (question?.stale != false) ask(false, inline = true)
+        val q = question?.takeUnless { it.stale || it.preediting } ?: return
+        pauseChat(q)
+        if (!q.complete && !q.running && q.style == "短答") q.style = "展开"
+        q.inCard = true
+        q.cardStep = 3
+        toolsOpen = false
+        inlineVisible = true
+        expanded = false
+    }
+
     fun follow(q: Question) {
         if (blocked || q !== question || !q.complete || q.running || q.stale || q.chosen.isBlank()) return
         if (!sensing) { message = "当前只允许单次提问，未开启连聊。"; return }
-        continueWith(q, q.thread + q.chosen, q.chosen, "")
+        continueWith(q, q.history + q.currentTurn(), q.chosen, "")
     }
 
-    private fun continueWith(q: Question, turns: List<String>, parent: String, input: String,
+    private fun continueWith(q: Question, turns: List<ConversationTurn>, parent: String, input: String,
                              target: Passage = q.target, retainCurrent: Boolean = false,
                              keepRewrite: Boolean = q.originalRewrite && target === q.target) {
-        if (turns.size > 32 || turns.sumOf { it.length } > 262144) {
+        if (turns.size > 32 || turns.sumOf { it.answer.length + it.prompt.length } > 262144) {
             message = "暂留内容已满，请先保留或移除一段。"; return
         }
         q.stop()
         val next = Question(target, false, quote = "", parent = parent, continuous = turns.isNotEmpty(),
-            thread = turns, originalRewrite = keepRewrite, reversed = q.reversed)
+            history = turns, originalRewrite = keepRewrite, reversed = q.reversed)
         next.input = input
-        next.inCard = q.docked && turns.isNotEmpty()
+        next.inCard = q.docked || turns.size >= 2
+        if (q.style == "展开" || retainCurrent) next.style = q.style
         if (retainCurrent && q.complete) {
             next.answer = q.answer; next.options = q.options; next.pick = q.pick; next.complete = true
             next.surface = q.surface
@@ -1103,21 +1122,22 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
 
     fun resumeTurn(q: Question, index: Int) {
         if (q !== question || blocked || index !in q.thread.indices || !sensing || q.running) return
-        val turns = if (q.complete) q.thread + q.chosen else q.thread
+        val turns = if (q.complete) q.history + q.currentTurn() else q.history
         continueWith(q, turns, q.thread[index], if (q.complete) "" else q.input)
     }
 
     fun discardTurn(q: Question, index: Int) {
         if (q !== question || blocked || index !in q.thread.indices || q.running) return
-        val turns = q.thread.filterIndexed { i, _ -> i != index }
+        val turns = q.history.filterIndexed { i, _ -> i != index }
         if (turns.isEmpty() && !q.complete && q.input.isEmpty()) { dismissQuestion(); return }
-        continueWith(q, turns, turns.lastOrNull().orEmpty(), q.input, retainCurrent = true,
+        continueWith(q, turns, turns.lastOrNull()?.answer.orEmpty(), q.input, retainCurrent = true,
             keepRewrite = q.originalRewrite && index != 0)
     }
     fun again(q: Question) {
         if (q !== question || q.running || q.stale) return
         val next = Question(q.target, q.rewrite, q.quote, parent = q.parent, reversed = q.reversed, situation = q.situation,
-            thread = q.thread, continuous = q.continuous, originalRewrite = q.originalRewrite)
+            history = q.history, continuous = q.continuous, originalRewrite = q.originalRewrite)
+        next.inCard = q.docked
         next.kind = q.kind; next.style = q.style; next.includeQuote = q.includeQuote
         next.input = q.input.ifBlank { "换一种表达。" }
         question = next
@@ -1126,7 +1146,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     fun stop(q: Question) { if (q === question) { q.stop(); detail(q) } }
     fun skip(q: Question) {
         if (q !== question) return
-        if (q.thread.isNotEmpty()) continueWith(q, q.thread, q.thread.last(), "")
+        if (q.history.isNotEmpty()) continueWith(q, q.history, q.history.last().answer, "")
         else if (q.auto) feedback(q, "dismiss") else dismissQuestion()
     }
     fun dismissQuestion() {
@@ -1258,9 +1278,9 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         dismissQuestion()
         dirty(m)
         if (turn >= 0) {
-            val remaining = q.thread.filterIndexed { i, _ -> i != turn }
+            val remaining = q.history.filterIndexed { i, _ -> i != turn }
             if (remaining.isNotEmpty() || q.complete || q.input.isNotEmpty()) {
-                continueWith(q, remaining, remaining.lastOrNull().orEmpty(), q.input, m.target(), true)
+                continueWith(q, remaining, remaining.lastOrNull()?.answer.orEmpty(), q.input, m.target(), true)
             }
         }
         return patch

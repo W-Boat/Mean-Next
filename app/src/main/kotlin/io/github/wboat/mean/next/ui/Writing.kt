@@ -50,13 +50,19 @@ private class PaperHost {
     var active = false
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun Writing(s: Studio, m: Manuscript) {
     val host = remember(m) { PaperHost() }
     val colors = MaterialTheme.colorScheme
     val p = s.prefs
     val keyboard = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
-    val ime = WindowInsets.ime.getBottom(density) > 0
+    val ime = WindowInsets.isImeVisible
+    val target = WindowInsets.imeAnimationTarget
+    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val keyboardHeight by remember(target, bars, density) { derivedStateOf {
+        with(density) { (target.getBottom(this) - bars.getBottom(this)).coerceAtLeast(0).toDp() }
+    } }
     val shown by rememberUpdatedState(ime)
     val windowHeight = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
     val export = rememberLauncherForActivityResult(CreateDocument("text/plain"), s::exportTo)
@@ -96,7 +102,7 @@ private class PaperHost {
             view.load(m.snapshot(), m.start, m.end)
         } else view.patch(patch.at, patch.removed, patch.inserted, patch.start, patch.end)
         view.refreshStyle(m.ink)
-        if (!s.inlineVisible) {
+        if (!s.inlineVisible && !view.isFocused) {
             if (shown) view.focusForWriting() else view.requestFocus()
         }
     }
@@ -128,7 +134,7 @@ private class PaperHost {
     if (desk == "read") {
         val source = remember(m) { m.snapshot() }
         val first = remember(m) { s.viewport.first }
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().imePadding()) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(Mark.BACK, stringResource(R.string.desk_edit)) { s.closeDesk() }
                 Text(stringResource(R.string.desk_read), Modifier.weight(1f), fontSize = 16.sp)
@@ -172,13 +178,15 @@ private class PaperHost {
     }) {
         val horizontal = when { p.margin > 0 -> p.margin.dp; maxWidth < 360.dp -> 16.dp; maxWidth > 580.dp -> 44.dp; else -> 22.dp }
         val wide = maxWidth >= 360.dp && density.fontScale <= 1.5f
-        val room = maxHeight
+        // Only the layout modifier follows intermediate IME frames. Pick the toolbar, card
+        // and header sizes from the final viewport once, even if the IME reverses direction.
+        val room = (maxHeight - keyboardHeight).coerceAtLeast(0.dp)
         val tight = room < 310.dp
         val top = if (windowHeight < 520.dp || tight) 8.dp else (windowHeight * .038f).coerceIn(24.dp, 36.dp)
         LaunchedEffect(s.toolsOpen, desk, tight) {
             if (ime && tight && (s.toolsOpen || desk in listOf("more", "paste", "outline", "format"))) setKeyboardVisible(false)
         }
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.fillMaxSize().imePadding()) {
             val duration = if (reducedMotion) 0 else 200
             AnimatedVisibility(headerVisible && !(tight && (inline || ime || s.toolsOpen || desk.isNotEmpty())),
                 enter = expandVertically(tween(duration), expandFrom = Alignment.Top) + fadeIn(tween(duration)),
@@ -215,8 +223,12 @@ private class PaperHost {
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(horizontal).keyboardGesture(::setKeyboardVisible))
-                BoxWithConstraints(Modifier.fillMaxSize().padding(horizontal = horizontal).clipToBounds()) {
-                    val head = minOf(top, (maxHeight - 50.dp).coerceAtLeast(0.dp))
+                var actualHeight by remember { mutableIntStateOf(Int.MAX_VALUE) }
+                val head by remember(top, density) { derivedStateOf {
+                    minOf(top, with(density) { (actualHeight.toDp() - 50.dp).coerceAtLeast(0.dp) })
+                } }
+                Box(Modifier.fillMaxSize().padding(horizontal = horizontal).clipToBounds()
+                    .onSizeChanged { actualHeight = it.height }) {
                     AndroidView(factory = { ctx ->
                         PaperEdit(ctx).apply {
                             host.view = this
@@ -318,8 +330,8 @@ private class PaperHost {
                     if (inline && !docked && q != null) key(q) {
                         // The native line reserves the measured height. No synthetic character enters Editable.
                         val headPx = with(density) { head.roundToPx() }
-                        val container = constraints.maxHeight
-                        val maxInk = (maxHeight - head - (if (tight) 30.dp else 52.dp)).coerceAtLeast(1.dp)
+                        val container = minOf(actualHeight, with(density) { room.roundToPx() })
+                        val maxInk = (with(density) { container.toDp() } - head - (if (tight) 30.dp else 52.dp)).coerceAtLeast(1.dp)
                         var height by remember { mutableIntStateOf(0) }
                         SideEffect { q.originX = host.x; q.originY = host.top - host.bottom }
                         LaunchedEffect(height, container, headPx, s.connecting) {
@@ -343,7 +355,7 @@ private class PaperHost {
                             { commit { s.keep(q, false) } }, line, onSaveTurn = { adopt(q, it) })
                     } else if (desk.isEmpty() && !s.typing && !s.privatePaper && q == null && (s.presence || s.quietAck || p.mode == 2 && !ime)) {
                         val after = with(density) { host.bottom.toDp() } + head
-                        if (after >= 0.dp && after + 48.dp <= maxHeight && m.end == m.length && !s.hasSelection) {
+                        if (after >= 0.dp && after + 48.dp <= with(density) { actualHeight.toDp() } && m.end == m.length && !s.hasSelection) {
                             Row(Modifier.offset(y = after).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .semantics { contentDescription = "${p.person}，查看陪伴方式" }
                                 .combinedClickable(role = Role.Button, onClick = ::partner, onLongClickLabel = "切换安静陪伴",
@@ -365,7 +377,7 @@ private class PaperHost {
                 { setKeyboardVisible(false) }, { md, selection -> writeFile(md, selection) })
             else if (!inline) WritingTools(s, ::current, ime, s.toolsOpen, { s.toolsOpen = !s.toolsOpen }, ::applyPatch,
                 { rewrite -> if (q != null && !q.stale && !rewrite) s.reopen() else ask(rewrite) }, ::setKeyboardVisible,
-                Modifier.heightIn(max = (room - if (tight) 44.dp else 138.dp).coerceIn(52.dp, 338.dp))
+                (room - if (tight) 44.dp else 138.dp).coerceIn(52.dp, 356.dp), Modifier
                     .keyboardGesture(::setKeyboardVisible, firstRowOnly = true)) { modifier ->
                         DeskStatus(s, m, modifier)
                     }

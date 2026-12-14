@@ -64,9 +64,8 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
             "outline" -> R.string.revision_chapters
             else -> R.string.revision_format
         })
-        Column(modifier.fillMaxWidth().heightIn(max = 440.dp).background(MaterialTheme.colorScheme.surface)
+        Column(modifier.fillMaxWidth().heightIn(max = 440.dp)
             .semantics { paneTitle = title }.testTag("revision-$mode").padding(horizontal = 12.dp)) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             when {
                 doc == null -> Notice(stringResource(R.string.revision_working))
                 opened != doc.revision && !origin.empty && mode != "outline" -> {

@@ -209,7 +209,7 @@ internal enum class Mark(val title: Int, val mirror: Boolean = false) {
     UNPIN(R.string.glyph_unpin), SCOPE(R.string.inline_scope), NEWLINE(R.string.inline_new_line, true),
     PAUSE(R.string.glyph_pause), LISTEN(R.string.inline_listen), SHORTEN(R.string.inline_shorter),
     FOLLOW(R.string.glyph_follow, true), INSERT(R.string.inline_write, true),
-    EXIT(R.string.glyph_exit, true), HALF(R.string.glyph_half),
+    EXIT(R.string.glyph_exit, true), HALF(R.string.glyph_half), CARD(R.string.glyph_card),
 }
 
 @Composable internal fun Glyph(mark: Mark, color: Color, modifier: Modifier = Modifier) {

@@ -107,6 +107,9 @@ import kotlin.math.roundToInt
                                     action()
                                 }
                                 val saveLabel = stringResource(if (index == 0 && q.originalRewrite) R.string.inline_replace else R.string.inline_write)
+                                val prompt = q.history[index].prompt
+                                if (prompt.isNotBlank()) Text(prompt, Modifier.testTag("thread-prompt-$index").padding(vertical = 5.dp),
+                                    style = body, color = MaterialTheme.colorScheme.onSurface)
                                 AnswerLine(text, body, motion, stringResource(R.string.inline_resume), saveLabel, stringResource(R.string.inline_discard),
                                     tag = "thread-answer-$index",
                                     enabled = !closing && !q.running && !s.blocked,
@@ -243,7 +246,7 @@ import kotlin.math.roundToInt
                         connect -> Mark.LINK
                         else -> Mark.SEND
                     }, click = ::submit)
-                IconAction(Mark.CLOSE, stringResource(if (q.continuous) R.string.inline_end_discard else R.string.inline_cancel),
+                if (!q.docked) IconAction(Mark.CLOSE, stringResource(if (q.continuous) R.string.inline_end_discard else R.string.inline_cancel),
                     enabled = available, onClick = close)
             }
         }, modifier = Modifier.fillMaxWidth()) { children, limits ->
@@ -554,6 +557,8 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     val tapLabel = stringResource(if (followAllowed) R.string.inline_follow else R.string.inline_pick)
     val enabled = !closing && !s.blocked
     Column(Modifier.fillMaxWidth()) {
+        if (q.continuous && q.input.isNotBlank()) Text(q.input, Modifier.testTag("turn-prompt").padding(vertical = 5.dp),
+            style = body, color = MaterialTheme.colorScheme.onSurface)
         options.forEachIndexed { index, text ->
             key(index, text) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -572,6 +577,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
             }
             InlineAction(discardLabel, Modifier.testTag("inline-discard"), enabled, mark = Mark.DELETE) { act(pick) { close(true) } }
             InlineAction(stringResource(R.string.inline_retry), Modifier.testTag("inline-retry"), enabled, mark = Mark.RETRY) { act(pick) { s.again(q) } }
+            if (!q.docked && q.options.isEmpty()) IconCommand(Mark.CARD, "在底卡中查看", Modifier.testTag("inline-card"), enabled) { s.openCard() }
             if (q.continuous) InlineAction(stringResource(R.string.inline_end), enabled = enabled, mark = Mark.CLOSE) { act(pick) { close(false) } }
         }
         if (!followAllowed) InlineNote(stringResource(R.string.inline_manual))

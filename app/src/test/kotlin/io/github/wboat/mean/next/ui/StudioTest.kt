@@ -1037,6 +1037,38 @@ class StudioTest {
         }
     }
 
+    @Test fun everyMarkdownKeyCanBeTappedAndUndoneBeforeSwitchingShelves() {
+        val source = "候车室。"
+        render(handwritten(source, Preferences(motion = false))) {
+            touch("more"); touch("tool-tab-MARKDOWN")
+            val keys = io.github.wboat.mean.next.tools.markdown
+            assertEquals(19, keys.size)
+            for (item in keys) {
+                native.setSelection(0, source.length)
+                settle(); touch("tool-${item.id}")
+                assertEquals(item.left + source + item.right, native.editableText.toString())
+                applyPatch(requireNotNull(app.undo())); settle()
+                assertEquals(source, native.editableText.toString())
+            }
+            touch("tool-tab-SYMBOLS"); touch("tool-s:《》")
+            assertEquals("《$source》", native.editableText.toString())
+            touch("tool-tab-TEMPLATES"); touch("template-new"); touch("template-slot")
+        }
+    }
+
+    @Test fun cardOpensBeforeAnyConnectionOrReply() {
+        render(handwritten(passage, Preferences(motion = false))) {
+            touch("open-card"); node("answer-card")
+            instruction().editableText.append("这一段该怎么接？")
+            draw("69-card-entry")
+            val q = requireNotNull(app.question)
+            assertTrue(q.docked); assertNull(q.worker)
+            touch("card-handle"); touch("card-handle")
+            assertEquals("这一段该怎么接？", instruction().editableText.toString())
+            assertEquals(passage, native.editableText.toString())
+        }
+    }
+
     @Test fun markdownIsPaintedOnTheEditableAndToolsLeaveItIntact() {
         val text = "# 南站\n\n她把车票放进了**旧信封**。\n\n> 到站以后，给我写信。\n\n" +
             "- [x] 买票\n- [ ] 寄信\n\n车次 `G102`，七点出发。"

@@ -177,12 +177,11 @@ internal class DeskHost(private val current: () -> PaperEdit?, private val deliv
     hide: () -> Unit, export: (Boolean, Boolean) -> Unit) {
     val mode = s.desk
     if (mode in listOf("find", "format", "outline")) {
-        RevisionPanel(s, mode, modifier)
+        RevisionPanel(s, mode, modifier.paperCard().padding(vertical = 7.dp))
         return
     }
     val colors = MaterialTheme.colorScheme
-    Column(modifier.fillMaxWidth().testTag("desk-$mode").background(colors.surface)) {
-        HorizontalDivider(color = colors.outlineVariant)
+    Column(modifier.fillMaxWidth().testTag("desk-$mode").paperCard().padding(horizontal = 5.dp, vertical = 7.dp)) {
         Row(Modifier.padding(start = 20.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(when (mode) {
                 "counts" -> R.string.desk_stats

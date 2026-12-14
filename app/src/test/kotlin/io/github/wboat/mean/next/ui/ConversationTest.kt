@@ -111,6 +111,20 @@ class ConversationTest {
         assertEquals(author, s.book!!.snapshot())
     }
 
+    @Test fun laterQuestionsRemainPairedWithTheirAnswersAndOnlyTheChosenParentLeaves() {
+        val s = start()
+        s.openCard()
+        for (prompt in listOf("第一问", "第二问", "第三问")) {
+            val q = s.current()
+            s.changeInput(q, prompt); s.send(q); advance(1); s.follow(q)
+        }
+        assertEquals(listOf("第一问", "第二问", "第三问"), s.current().history.map { it.prompt })
+        assertEquals(listOf("", "第三问", "第2句。", ""), requests.last())
+        s.discardTurn(s.current(), 1)
+        assertEquals(ConversationTurn("第三问", "第3句。"), s.current().history.last())
+        assertTrue(s.current().docked); assertEquals(author, s.book!!.snapshot())
+    }
+
     @Test fun cancelFocusChangeBackgroundAndNewDocumentStopTimers() {
         val s = start()
         s.quick(); s.follow(s.current())

@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.editor.PaperEdit
@@ -53,7 +54,7 @@ private fun LazyListState.numbered(): List<Any> {
 @Composable internal fun WritingTools(
     s: Studio, view: () -> PaperEdit?, ime: Boolean, expanded: Boolean, toggle: () -> Unit,
     apply: (Patch) -> Unit, ask: (Boolean) -> Unit, visibility: (Boolean) -> Unit,
-    modifier: Modifier = Modifier,
+    maxHeight: Dp, modifier: Modifier = Modifier,
     status: @Composable (Modifier) -> Unit = { Status(s, it) },
 ) {
     val m = s.book ?: return
@@ -108,7 +109,7 @@ private fun LazyListState.numbered(): List<Any> {
         val first = rememberLazyListState()
         val second = rememberLazyListState()
         val panel = rememberPanelState()
-        BoxWithConstraints(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+        Box(modifier.fillMaxWidth().heightIn(max = maxHeight).background(MaterialTheme.colorScheme.surface)) {
             val rows = visibleRows(count, landscape, maxHeight >= if (expanded) 196.dp else 98.dp)
             val tight = maxHeight < 150.dp
             val show = rows > 0 && (ime || alt) && !draft
@@ -148,8 +149,9 @@ private fun LazyListState.numbered(): List<Any> {
             val numbers by remember(last) { derivedStateOf { last.numbered() } }
             val buttons = ToolButtons(s, host, tools, ime, extend, ::use, ::pin)
             val colors = MaterialTheme.colorScheme
-            Column(Modifier.fillMaxWidth()) {
-                HorizontalDivider(Modifier.padding(horizontal = 18.dp), thickness = .5.dp, color = colors.outlineVariant)
+            val frame = if (expanded) Modifier.paperCard().padding(top = 6.dp, bottom = 5.dp) else Modifier
+            Column(Modifier.fillMaxWidth().then(frame)) {
+                if (!expanded) HorizontalDivider(Modifier.padding(horizontal = 18.dp), thickness = .5.dp, color = colors.outlineVariant)
                 if (!expanded || show || draft) Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (show) {
                         buttons.Key(editing[Command.UNDO.ordinal], compact = true)
@@ -165,6 +167,11 @@ private fun LazyListState.numbered(): List<Any> {
                             if (host.ready() != null) ask(true)
                         }
                     } else if (q != null && !draft) IconCommand(Mark.CLOSE, stringResource(R.string.tool_cancel_ask), onClick = s::dismissQuestion)
+                    if (!draft && !expanded && !s.hasSelection && q == null) {
+                        IconCommand(Mark.CARD, stringResource(R.string.glyph_card), Modifier.testTag("open-card"), enabled = !s.blocked) {
+                            if (host.ready() != null) s.openCard()
+                        }
+                    }
                     val askLabel = stringResource(when {
                         q?.running == true -> R.string.tool_answering
                         q != null -> R.string.tool_continue

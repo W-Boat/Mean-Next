@@ -93,6 +93,7 @@
     <string name="glyph_follow">追问</string>
     <string name="glyph_exit">退出</string>
     <string name="glyph_half">收至半屏</string>
+    <string name="glyph_card">长回答卡片</string>
 
     <string name="inline_write">写入正文</string>
     <string name="inline_replace">替换原句</string>

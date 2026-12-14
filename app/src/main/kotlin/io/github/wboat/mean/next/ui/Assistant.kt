@@ -144,7 +144,13 @@ internal fun requestSummary(s: Studio, q: Question): String {
         if (!q.rewrite) ChoiceStrip(kinds, q.kind) { kind ->
             modify { q.kind = kind; q.error = "" }
         }
-        ChoiceStrip(styles, q.style) { style -> modify { q.style = style } }
+        ChoiceStrip(styles, q.style) { style -> modify {
+            q.style = style
+            if (style == "展开" || style == "A2UI") {
+                q.cardStep = 3
+                s.collapse(q)
+            }
+        } }
         FlowRow(Modifier.fillMaxWidth()) {
             InlineAction(stringResource(R.string.inline_new_line), mark = Mark.NEWLINE) { modify { draft.newLine() } }
             if (q.literal.isNotEmpty()) InlineAction(stringResource(R.string.inline_restore, q.literal), mark = Mark.UNDO) { modify(onLiteral) }

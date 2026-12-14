@@ -35,6 +35,14 @@ import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.ai.AnswerSurface
 import kotlin.math.abs
 
+@Composable internal fun Modifier.paperCard(collapsed: Boolean = false): Modifier {
+    val colors = MaterialTheme.colorScheme
+    if (collapsed) return padding(horizontal = 10.dp).background(colors.surface)
+    val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+    return padding(start = 10.dp, end = 10.dp, bottom = 9.dp).shadow(5.dp, shape).clip(shape)
+        .background(colors.surfaceVariant).border(1.dp, colors.onSurfaceVariant.copy(.50f), shape)
+}
+
 /** The handle owns resizing. Text selection, the checklist and body scroll keep their own gestures. */
 @Composable internal fun AnswerCard(s: Studio, q: Question, room: Dp, adopt: () -> Unit,
                                    conversation: @Composable (Modifier) -> Unit) {
@@ -54,7 +62,12 @@ import kotlin.math.abs
     val targetHeight = (steps[step] - with(density) { drag.toDp() }).coerceIn(48.dp, room)
     val height by animateDpAsState(targetHeight, tween(if (motion && drag == 0f) 190 else 0), label = "paper-edge")
     val surface = q.surface
-    val caption = stringResource(if (q.style == "A2UI" || surface != null) R.string.inline_surface else R.string.inline_expand)
+    val caption = when {
+        q.style == "A2UI" || surface != null -> stringResource(R.string.inline_surface)
+        q.continuous -> "追问 · 第 ${q.history.size + 1} 轮"
+        q.style == "展开" -> stringResource(R.string.inline_expand)
+        else -> "回答"
+    }
     fun snap(next: Int) {
         if (!active) return
         s.pauseChat(q)
@@ -63,17 +76,11 @@ import kotlin.math.abs
     BackHandler(step > 0 && active && !s.expanded) { snap(if (step > 1) 1 else 0) }
     BackHandler(reviewing && active) { reviewing = false }
     val small = step < 2 || height < 128.dp
-    val shape = RoundedCornerShape(topStart = 26.dp, topEnd = 26.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
-    // The contour must survive flat rendering, including when system shadows are absent.
-    val rim = colors.onSurfaceVariant.copy(alpha = if (s.prefs.dark) .52f else .48f)
     val line = colors.onSurfaceVariant.copy(alpha = .22f)
-    val sheet = colors.surfaceVariant
     val checks = surface?.items?.count { it.kind == "check" } ?: 0
     val done = surface?.items?.count { it.kind == "check" && it.checked } ?: 0
     Column(Modifier.fillMaxWidth().height(height).testTag("answer-card")
-        .padding(horizontal = 10.dp).padding(bottom = if (step == 0) 0.dp else 9.dp)
-        .shadow(if (step == 0) 0.dp else 5.dp, shape).clip(shape)
-        .background(if (step == 0) colors.surface else sheet).then(if (step == 0) Modifier else Modifier.border(1.dp, rim, shape))
+        .paperCard(step == 0)
         .semantics { paneTitle = caption }) {
         val label = if (small) "展开回答" else "收起回答"
         Box(Modifier.fillMaxWidth().height(minOf(height, if (step == 1) 72.dp else 57.dp))
@@ -129,15 +136,17 @@ import kotlin.math.abs
                         AnswerOptions(s, q, motion, active, initiallyOpen = true) {
                             InlineAction(stringResource(R.string.inline_retry), enabled = active, mark = Mark.RETRY) { s.again(q) }
                         }
-                        q.thread.forEach { previous ->
+                        q.history.forEachIndexed { index, previous ->
                             HorizontalDivider(Modifier.padding(vertical = 10.dp), thickness = .5.dp, color = line)
-                            Text(previous, fontSize = 15.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant)
+                            if (previous.prompt.isNotBlank()) Text(previous.prompt, Modifier.testTag("review-prompt-$index").padding(bottom = 5.dp),
+                                fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp)
+                            Text(previous.answer, fontSize = 15.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant)
                         }
                     } else if (surface != null) Checklist(surface, active) { next ->
                         if (!s.blocked && s.question === q && q.surface === surface) { q.surface = next; q.answer = next.plainText }
                     } else {
                         if (q.input.isNotBlank()) Text(q.input, Modifier.padding(bottom = 10.dp), fontWeight = FontWeight.SemiBold,
-                            fontSize = 19.sp, lineHeight = 28.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                            fontSize = 19.sp, lineHeight = 28.sp)
                         if (q.answer.isNotBlank()) SelectionContainer {
                             val size = (s.prefs.size - 2f).coerceIn(15f, 23f)
                             Text(q.answer, Modifier.testTag("card-text"), color = lerp(colors.onSurface, colors.primary, .15f),

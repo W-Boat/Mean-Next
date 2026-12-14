@@ -15,7 +15,6 @@ internal data class ToolEdit(
 
 internal const val SLOT = "\${_}"
 internal const val DATE_EXAMPLE = "\${yyyy-MM-dd HH:mm}"
-private val variable = Regex("""\$\{([^{}\r\n]{1,64})}""")
 
 internal data class Fragment(val text: String, val stops: List<Int>)
 
@@ -24,17 +23,28 @@ internal fun expandFragment(source: String, now: LocalDateTime): Fragment {
     val text = StringBuilder()
     val stops = mutableListOf<Int>()
     var from = 0
-    for (match in variable.findAll(source)) {
-        text.append(source, from, match.range.first)
-        val pattern = match.groupValues[1]
+    // No file-level regex initialization on the Markdown key path. Treat incomplete
+    // template syntax literally, including nested or unterminated placeholders.
+    var search = 0
+    while (true) {
+        val start = source.indexOf("\${", search)
+        if (start < 0) break
+        search = start + 2
+        var end = search
+        while (end < source.length && end - search < 64 && source[end] !in "{}\r\n") end++
+        if (end == search || source.getOrNull(end) != '}') continue
+        text.append(source, from, start)
+        val pattern = source.substring(search, end)
+        val literal = source.substring(start, end + 1)
         when {
-            match.value == SLOT -> stops.add(text.length)
+            literal == SLOT -> stops.add(text.length)
             pattern.any { it in "yuMdEHhms" } -> text.append(runCatching {
                 now.format(DateTimeFormatter.ofPattern(pattern))
-            }.getOrDefault(match.value))
-            else -> text.append(match.value)
+            }.getOrDefault(literal))
+            else -> text.append(literal)
         }
-        from = match.range.last + 1
+        from = end + 1
+        search = from
     }
     return Fragment(text.append(source, from, source.length).toString(), stops)
 }

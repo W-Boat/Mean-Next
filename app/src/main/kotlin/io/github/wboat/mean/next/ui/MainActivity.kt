@@ -94,7 +94,10 @@ class MainActivity : ComponentActivity() {
         confirmButton = { IconCommand(Mark.RETRY, "重试保存", primary = true) { confirmLeave = false; s.flush() } },
         dismissButton = { IconCommand(Mark.EXIT, "仍然退出", danger = true) { confirmLeave = false; activity?.finish() } })
     Surface(Modifier.fillMaxSize(), color = colors.surface) {
-        Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
+        // The writing surface handles the animated IME below its stable size measurement.
+        val safe = if (s.route == Route.PAPER && s.book != null)
+            WindowInsets.systemBars.union(WindowInsets.displayCutout) else WindowInsets.safeDrawing
+        Box(Modifier.fillMaxSize().windowInsetsPadding(safe), contentAlignment = Alignment.TopCenter) {
             val route = s.route
             val depth = when (route) {
                 Route.PAPER -> 0

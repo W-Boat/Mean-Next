@@ -85,6 +85,8 @@ internal class ToolHost(
             return null
         }
         paper.flushHash()
+        if (paper !== view() || paper.composing || s.typing || paper.length() != m.length ||
+            paper.selectionStart !in 0..m.length || paper.selectionEnd !in 0..m.length || s.inlineVisible) return null
         s.select(paper.selectionStart, paper.selectionEnd)
         return paper
     }
@@ -100,7 +102,7 @@ internal class ToolHost(
 
     fun step(direction: Direction, extend: Boolean = false) {
         val paper = ready() ?: return
-        val layout = paper.layout ?: return
+        val layout = paper.layout?.takeIf { it.lineCount > 0 && it.getLineEnd(it.lineCount - 1) == m.length } ?: return
         val vertical = direction == Direction.UP || direction == Direction.DOWN
         if (!vertical) column = null
         val next = when {
