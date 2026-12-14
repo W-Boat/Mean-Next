@@ -11,6 +11,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items as rowItems
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -114,7 +115,9 @@ private enum class Shelf(val label: String) {
                 val suggestions = s.suggestions
                 val row = remember(tools, suggestions) { tools.strip(suggestions) }
                 if (ime && s.prefs.strip && row.isNotEmpty()) {
-                    LazyRow(Modifier.weight(1f)) {
+                    val stripState = rememberLazyListState()
+                    LaunchedEffect(suggestions) { if (suggestions.isNotEmpty()) stripState.scrollToItem(0) }
+                    LazyRow(Modifier.weight(1f), state = stripState) {
                         rowItems(row, key = { it.id }) { button(it, inRow = true) }
                     }
                 } else Status(s, Modifier.weight(1f))
