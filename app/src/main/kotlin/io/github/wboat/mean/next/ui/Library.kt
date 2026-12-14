@@ -207,7 +207,7 @@ private fun excerpt(value: String, term: String, highlight: Color) = buildAnnota
     val zone = ZoneId.systemDefault()
     val name = remember(s.heads, id) { s.heads.firstOrNull { it.id == id }?.title }
     val versions = remember(s.versions) { s.versions.sortedByDescending { it.time } }
-    PageBar("历史版本", back, "", enabled) {}
+    PageBar("历史版本", back, "保存此刻", enabled, s::checkpoint)
     LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 22.dp, vertical = 8.dp)) {
         if (name != null) item(key = "name", contentType = "title") {
             Text(name, Modifier.padding(bottom = 12.dp), fontSize = 18.sp, fontWeight = FontWeight.Medium,

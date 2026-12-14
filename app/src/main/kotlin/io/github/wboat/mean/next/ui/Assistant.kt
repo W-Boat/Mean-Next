@@ -65,6 +65,10 @@ internal val Question.readyToSend: Boolean
     val canEdit = !q.stale && !q.running && !q.complete
     val scroll = key(canEdit, q.complete, q.pick) { rememberScrollState() }
     var feedbackOpen by remember { mutableStateOf(false) }
+    var compare by remember { mutableStateOf(false) }
+    val screen = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    val shortAnswer = q.complete && (screen.width > screen.height ||
+        screen.height < with(androidx.compose.ui.platform.LocalDensity.current) { 540.dp.roundToPx() })
     fun unfocus() { focus.clearFocus(); keyboard?.hide() }
     fun connect() { unfocus(); s.settings(true) }
     fun submit() {
@@ -100,20 +104,21 @@ internal val Question.readyToSend: Boolean
                     Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(14.dp))
                         .padding(horizontal = 12.dp, vertical = 4.dp))
             }
-            if (!q.quietOnly && (q.includeQuote || canEdit || q.rewrite) && q.quote.isNotBlank()) {
+            if ((!shortAnswer || compare) && !q.quietOnly && (q.includeQuote || canEdit || q.rewrite) && q.quote.isNotBlank()) {
                 Passage(q.quote, body, if (q.includeQuote) "原句" else "未引用原句",
                     if (canEdit && !q.rewrite) ({ q.includeQuote = !q.includeQuote }) else null, q.includeQuote)
             }
-            if (!q.quietOnly && q.parent.isNotBlank()) Passage(q.parent, body, "承接上次回答")
+            if ((!shortAnswer || compare) && !q.quietOnly && q.parent.isNotBlank()) Passage(q.parent, body, "承接上次回答")
             if (canEdit) {
                 SendScope(s, q)
                 RequestTools(q, draft, onLiteral, onKeep)
-            } else if (q.input.isNotBlank()) Notice(q.input)
+            } else if ((!shortAnswer || compare) && q.input.isNotBlank()) Notice(q.input)
             if (q.complete) {
                 if (q.options.size > 1) ChoiceButtons(s, q)
-                SelectionContainer { Text(q.chosen, style = body, color = colors.primary) }
+                SelectionContainer { Text(q.chosen, Modifier.testTag("complete-answer"), style = body, color = colors.primary) }
                 if (!q.stale) {
                     Row(Modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                        if (shortAnswer) TextButton(onClick = { compare = !compare }) { Text(if (compare) "收起对照" else "对照原句") }
                         TextButton(onClick = { s.follow(q) }) { Text("追问") }
                         TextButton(onClick = { s.again(q) }) { Text(if (q.rewrite) "再改改" else "换一句") }
                         TextButton(onClick = { s.skip(q) }) { Text("略过") }

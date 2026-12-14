@@ -145,7 +145,8 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     private var savedPosition: Pair<Int, Int>? = null
     private var linked = false
     private var rememberLast = true
-    private var composing = false
+    private var composing by mutableStateOf(false)
+    val typing get() = composing
     private var timer: Job? = null
     private var firstEditAt: Long? = null
     private var writeId = 0L
@@ -387,6 +388,23 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         val id = historyId ?: return
         work("这个版本无法读取，原文已保留。") {
             preview = Writes.submit { notebook.readVersion(id, key) }.await()
+        }
+    }
+
+    fun checkpoint() {
+        val id = historyId ?: return
+        if (route != Route.LIBRARY || preview != null) return
+        work("未能保存历史，原稿已保留。") {
+            val saved = Writes.submit {
+                val draft = notebook.load(id)
+                if (draft.text.isBlank()) return@submit null
+                notebook.protect(draft, "手动保存")
+                notebook.versions(id)
+            }.await()
+            if (saved == null) message = "这篇文稿还没有正文。" else {
+                versions = saved
+                message = "当前版本已保留。"
+            }
         }
     }
 
@@ -674,7 +692,9 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         if (kotlin.math.abs(m.end - m.start) > 16384) { message = "选文过长，请缩短至 16,384 字符以内。"; return }
         val target = m.target()
         if (rewrite && target.text.isBlank()) { message = "先选中要改写的句子。"; return }
-        val near = if (typed && target.text.isEmpty() && sensing) m.nearby() else ""
+        val near = if (typed && target.text.isEmpty() && sensing) m.nearby().let { line ->
+            lastSentence(line).ifEmpty { line }
+        } else ""
         val q = Question(target, rewrite, target.text.ifEmpty { near }, typed = typed,
             reversed = m.start > m.end, situation = handTail(m))
         m.boundary()
@@ -744,7 +764,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
 
     private fun generate(q: Question, automatic: Boolean) {
         val p = prefs
-        if (blocked || q !== question || q.stale || q.running || q.complete || !(expanded || inlineVisible) || route != Route.PAPER) return
+        if (blocked || composing || q !== question || q.stale || q.running || q.complete || !(expanded || inlineVisible) || route != Route.PAPER) return
         if (automatic && !validAuto(q)) return
         if (!automatic && q.kind == "陪伴" && (q.input.isBlank() || q.input.trim() == "静静陪我")) {
             if (!quiet) toggleQuiet() else dismissQuestion()

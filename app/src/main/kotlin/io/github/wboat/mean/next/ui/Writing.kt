@@ -1,7 +1,11 @@
 package io.github.wboat.mean.next.ui
 
+import android.animation.ValueAnimator
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -11,6 +15,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalDensity
@@ -197,7 +202,7 @@ private class PaperHost {
                         TextButton(onClick = { s.detail(q) }, modifier = Modifier.align(Alignment.CenterEnd)
                             .background(colors.surface, CircleShape)) { PartnerPen(false); Text(" 查看") }
                     } else LaunchedEffect(q, safe) { s.detail(q) }
-                } else if (!expanded && q == null && (s.presence || s.quiet || p.mode == 2 && !s.privatePaper && !ime)) {
+                } else if (!expanded && !s.typing && !s.privatePaper && q == null && (s.presence || s.quietAck || p.mode == 2 && !ime)) {
                     val after = with(density) { host.bottom.toDp() } + head
                     if (after >= 0.dp && after + 48.dp <= maxHeight && m.end == m.length && !s.hasSelection) {
                         Row(Modifier.offset(y = after).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -211,7 +216,15 @@ private class PaperHost {
                 }
             }
             if (expanded && q != null) {
-                Box(Modifier.fillMaxWidth().heightIn(max = maxPanel)) {
+                val animate = p.motion && !ime && ValueAnimator.areAnimatorsEnabled()
+                val entry = remember { Animatable(if (animate) 0f else 1f) }
+                LaunchedEffect(animate) {
+                    if (animate) entry.animateTo(1f, tween(230, easing = LinearOutSlowInEasing)) else entry.snapTo(1f)
+                }
+                Box(Modifier.fillMaxWidth().heightIn(max = maxPanel).graphicsLayer {
+                    translationY = 14.dp.toPx() * (1f - entry.value)
+                    alpha = (entry.value * 1.5f).coerceAtMost(1f)
+                }) {
                     Assistant(s, q, { adopt(q) }, close = {
                         focus.clearFocus(); keyboard?.hide(); s.dismissQuestion()
                     }, collapse = { focus.clearFocus(); keyboard?.hide(); s.back() },

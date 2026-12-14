@@ -459,6 +459,50 @@ class StudioTest {
         }
     }
 
+    @Test fun memoryIsLocalAndCanBeCorrectedForgottenAndReloaded() {
+        val s = handwritten(thought, Preferences(learning = true))
+        s.manageMind("remember", "", "先问我，不替我续写")
+        val key = s.mind.memories.single().id
+        assertEquals("", s.guidance)
+        s.manageMind("edit", key, "温柔一点，短句")
+        s.background()
+        val resumed = studio()
+        await { !resumed.blocked }
+        assertEquals("温柔一点，短句", resumed.mind.memories.single().text)
+        assertFalse(resumed.mind.encode().contains(thought))
+        resumed.manageMind("forget", key, "")
+        val fresh = studio()
+        await { !fresh.blocked }
+        assertTrue(fresh.mind.memories.isEmpty())
+    }
+
+    @Test fun manualCheckpointAndLiveEditDuringAdoptionKeepTheOriginalSafe() {
+        val s = handwritten(passage)
+        s.library()
+        await { !s.blocked }
+        val id = requireNotNull(s.book).id
+        s.history(id)
+        await { !s.blocked }
+        s.checkpoint()
+        await { !s.blocked }
+        assertEquals("手动保存", s.versions.single().reason)
+        s.back(); s.back()
+        s.select(0, 3)
+        s.ask(true)
+        val q = requireNotNull(s.question)
+        q.answer = "另一处"
+        q.complete = true
+        var applied = false
+        s.protectAndAdopt(q) { applied = true }
+        s.edit(passage.length, 0, "后记。", true)
+        await { !s.blocked }
+        assertFalse(applied)
+        assertEquals(passage + "后记。", s.book?.snapshot())
+        s.background()
+        await { s.saving == SaveState.SAVED }
+        assertEquals(passage + "后记。", notebook().load(id).text)
+    }
+
     @Test @Config(qualifiers = "zh-rCN-w320dp-h600dp-port-xhdpi")
     fun narrowScreenWithLargeType() {
         render(handwritten(dialogue, Preferences(size = 22f, warm = true))) {
@@ -481,6 +525,18 @@ class StudioTest {
             q.answer = "她停了停，才问：“他要是什么都不记得了，还是从前那个人吗？”"
             q.complete = true
             draw("20-landscape")
+            val bitmap = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
+            try {
+                host.draw(Canvas(bitmap))
+                // The left side excludes action buttons. Check actual lines of blue suggestion ink.
+                val rows = (host.height / 2 until host.height - 100).count { y ->
+                    (host.width / 10 until host.width / 2).count { x ->
+                        val pixel = bitmap.getPixel(x, y)
+                        android.graphics.Color.blue(pixel) - android.graphics.Color.red(pixel) > 45
+                    } > 10
+                }
+                assertTrue("横屏应直接看见建议正文，检测到 $rows 行像素", rows >= 18)
+            } finally { bitmap.recycle() }
             assertEquals(dialogue, native.editableText.toString())
         }
     }
