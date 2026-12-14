@@ -238,7 +238,8 @@ class PaperEditTest {
         fun checkSpace(line: Int, pixels: Int) {
             val lines = checkNotNull(view.layout)
             for (i in original.indices) {
-                assertEquals(original[i] + if (i < line) 0 else pixels, lines.getLineBottom(i))
+                assertEquals("line=$i anchor=$line starts=${lines.getLineStart(i)}..${lines.getLineEnd(i)} original=${original.take(6)} now=${List(minOf(6, lines.lineCount)) { lines.getLineBottom(it) }}",
+                    original[i] + if (i < line) 0 else pixels, lines.getLineBottom(i))
             }
             val anchorLine = if (pixels > 0) line else 1
             assertEquals((view.extendedPaddingTop + original[anchorLine] - view.scrollY).toFloat(), bottom, .01f)

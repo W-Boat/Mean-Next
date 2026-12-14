@@ -10,12 +10,25 @@ import android.text.style.UpdateLayout
 
 /** One character tracks the insertion site even when wrapping changes or earlier text moves. */
 internal class InlineSpace(val pixels: Int) : LineHeightSpan, UpdateLayout, NoCopySpan {
+    private var lastMetrics: Paint.FontMetricsInt? = null
+    private var raisedDescent = 0
+    private var raisedBottom = 0
     // StaticLayout consults all LineHeightSpans in the paragraph on *each* wrapped line.
     override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, v: Int, fm: Paint.FontMetricsInt) {
+        // Some platform versions carry the previous line's metrics into the same font run.
+        // Remove only the exact delta we added, never a neighbouring paragraph's own gap.
+        if (fm === lastMetrics && fm.descent == raisedDescent && fm.bottom == raisedBottom) {
+            fm.descent -= pixels
+            fm.bottom -= pixels
+        }
+        lastMetrics = null
         val index = (text as? Spanned)?.getSpanStart(this) ?: return
         if (index !in start until end) return
         fm.descent += pixels
         fm.bottom += pixels
+        lastMetrics = fm
+        raisedDescent = fm.descent
+        raisedBottom = fm.bottom
     }
 
     fun extra(text: Spanned, lines: Layout, line: Int): Int =

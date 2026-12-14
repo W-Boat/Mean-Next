@@ -151,7 +151,8 @@ private class PaperHost {
                     Spacer(Modifier.weight(1f))
                     if (inline) {
                         if (ime) TextButton(onClick = { setKeyboardVisible(false) }) { Text("收键盘") }
-                        IconAction(Mark.CLOSE, "结束对话", !s.blocked) { s.dismissQuestion() }
+                        if (s.connecting || q?.complete == true || q?.running == true)
+                            IconAction(Mark.CLOSE, "结束对话", !s.blocked) { s.dismissQuestion() }
                     } else {
                         if (headerVisible) {
                             if (s.canUndo) IconAction(Mark.UNDO, "撤销", !s.blocked) { commit(s::undo) }

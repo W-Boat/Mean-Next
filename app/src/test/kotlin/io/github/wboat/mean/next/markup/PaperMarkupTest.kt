@@ -162,6 +162,8 @@ class PaperMarkupTest {
     fun scrollAndEditRetainOnlyNearbySpansAndReuseUnaffectedOnes() {
         val source = "# 标题\n".repeat(1500)
         val view = editor(source)
+        // Edit where the caret is. TextView follows the selection during a layout-affecting edit.
+        view.setSelection(7)
         view.sizePaper(240)
         view.scrollTo(0, 0)
         val renderer = PaperMarkup(view)
@@ -169,6 +171,8 @@ class PaperMarkupTest {
         val buffer = view.editableText
         val heading = buffer.getSpans(2, 3, PaperSpan::class.java).single()
         view.editableText.insert(7, "新")
+        view.sizePaper(240)
+        view.scrollTo(0, 0)
         renderer.onPreDraw()
         assertSame(heading, buffer.getSpans(2, 3, PaperSpan::class.java).single())
         assertTrue(buffer.getSpans(2500, 5000, PaperSpan::class.java).isEmpty())

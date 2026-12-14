@@ -783,6 +783,7 @@ class StudioTest {
             assertEquals(listOf(first), next.thread)
             assertEquals(first, next.parent)
             val field = instruction()
+            assertEquals("用户追问必须保持作者墨色", native.currentTextColor, field.currentTextColor)
             assertTrue(field.editableText.isEmpty())
             field.editableText.append(prompt)
             assertEquals(prompt, next.input)

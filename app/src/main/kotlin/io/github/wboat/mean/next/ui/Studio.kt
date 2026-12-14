@@ -499,6 +499,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             seenRevision = -1
         }
         prefs = safe
+        if (connecting && safe.connected) question?.let { if (it.quick && it.quote.isNotBlank()) it.error = "" }
         connecting = false
         presence = foreground && !privatePaper && (safe.mode == 2 || quiet)
         returnFromSettings()
@@ -771,7 +772,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             when {
                 !sensing -> { q.error = "当前仅支持手动确认。请核对选文与提问。"; detail(q) }
                 q.quote.isBlank() -> { q.error = "请选中一段文字，或在要问的句子末尾输入 #。"; detail(q) }
-                !prefs.connected -> { q.error = if (prefs.offline) "当前完全离线。" else "请先连接模型，回来后确认发送。"; detail(q) }
+                !prefs.connected -> q.error = requestSummary(this, q)
                 foreground -> generate(q, false)
                 else -> detail(q)
             }

@@ -171,7 +171,7 @@ import kotlin.math.roundToInt
         fade.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
         done = true
     }
-    if (!done) Text(text, style = body, color = MaterialTheme.colorScheme.primary, maxLines = 3,
+    if (!done) Text(text, style = body, color = MaterialTheme.colorScheme.onSurface, maxLines = 3,
         modifier = Modifier.clearAndSetSemantics { }.padding(top = 6.dp).graphicsLayer {
             val t = fade.value
             transformOrigin = TransformOrigin(0f, .5f)
@@ -217,7 +217,7 @@ import kotlin.math.roundToInt
                 accented = true, click = ::submit)
             IconAction(Mark.CLOSE, if (q.continuous) "结束对话并丢弃暂留回答" else "取消临时指令", onClick = close)
         }
-        if (q.error.isNotBlank()) InlineNote(q.error, error = true)
+        if (q.error.isNotBlank() && !(q.quick && connect && q.error == requestSummary(s, q))) InlineNote(q.error, error = true)
         if (q.continuous && s.sensing && !connect && !q.quietOnly) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val seconds = q.countdown
@@ -309,7 +309,7 @@ internal class DraftInput {
         field.onSubmit = {}; field.onRestore = { false }; field.changed = {}
         field.compositionChanged = {}; field.lostFocus = {}
     }, update = { field ->
-        field.appearance(hint, colors.primary.toArgb(), colors.onSurfaceVariant.toArgb(), p.size, p.serif, if (short) 1 else 3)
+        field.appearance(hint, colors.onSurface.toArgb(), colors.onSurfaceVariant.toArgb(), p.size, p.serif, if (short) 1 else 3)
         field.syncFromStudio(q.input)
     })
 }
