@@ -119,7 +119,8 @@
     <string name="tool_remove">移除</string>
     <string name="tool_tight">当前空间有限，暂时合并为一行。双行顺序已保留。</string>
     <string name="tool_joined">单行会接着显示次行内容。长按可拖动排序。</string>
-    <string name="tool_order">长按拖动，可调换顺序或移到另一行。</string>
+    <string name="tool_strip">快捷栏</string>
+    <string name="tool_order">长按拖动来排序，轻点按键可移除。</string>
     <string name="tool_cancel">取消</string>
     <string name="tool_confirm_delete">确认删除</string>
     <string name="tool_delete_template">删除</string>

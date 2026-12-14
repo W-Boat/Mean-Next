@@ -122,6 +122,7 @@ private class PaperHost {
     }
     val q = s.question
     val inline = s.inlineVisible && q != null
+    val docked = inline && q?.docked == true && !s.connecting
     val headerVisible = !host.hideTools || ime || inline || desk.isNotEmpty() || s.saving == SaveState.FAILED
     BackHandler(desk.isNotEmpty() || s.toolsOpen && !inline) { s.closeDesk(); s.toolsOpen = false }
     if (desk == "read") {
@@ -143,8 +144,9 @@ private class PaperHost {
         }
         return
     }
-    LaunchedEffect(inline, q, q?.running, q?.complete, s.connecting) {
+    LaunchedEffect(inline, q, q?.running, q?.complete, s.connecting, docked) {
         val view = current() ?: return@LaunchedEffect
+        if (docked) view.spacingBelow(0, 0)
         if (!inline) {
             view.spacingBelow(0, 0)
             if (host.active && !view.isFocused) view.requestFocus()
@@ -190,7 +192,7 @@ private class PaperHost {
                     Spacer(Modifier.weight(1f))
                     if (inline) {
                         if (ime) IconAction(Mark.HIDE_KEYBOARD, stringResource(R.string.desk_hide_keyboard)) { setKeyboardVisible(false) }
-                        if (s.connecting || q?.complete == true || q?.running == true)
+                        if (!docked && (s.connecting || q?.complete == true || q?.running == true))
                             IconAction(Mark.CLOSE, stringResource(R.string.desk_end_conversation), !s.blocked) { s.dismissQuestion() }
                     } else {
                         val enabled = !s.blocked && !s.deskBusy
@@ -315,7 +317,7 @@ private class PaperHost {
                             view.paragraphGap(if (p.rules == 0) p.gap else 0)
                             view.renderStyle(s.markdown, s.marks, colors.primary.toArgb(), colors.onSurfaceVariant.toArgb())
                         })
-                    if (inline && q != null) key(q) {
+                    if (inline && !docked && q != null) key(q) {
                         // The native line reserves the measured height. No synthetic character enters Editable.
                         val headPx = with(density) { head.roundToPx() }
                         val container = constraints.maxHeight
@@ -355,7 +357,12 @@ private class PaperHost {
                     }
                 }
             }
-            if (desk.isNotEmpty() && !inline) DeskPanel(s, m,
+            if (docked && q != null) key(q) {
+                AnswerCard(s, q, (room - if (tight) 48.dp else 110.dp).coerceAtLeast(48.dp), { adopt(q) }) { modifier ->
+                    Inline(s, q, { adopt(q) }, { commit { s.keep(q, true) } },
+                        { commit { s.keep(q, false) } }, modifier, onSaveTurn = { adopt(q, it) })
+                }
+            } else if (desk.isNotEmpty() && !inline) DeskPanel(s, m,
                 Modifier.heightIn(max = (room - if (tight) 52.dp else 142.dp).coerceIn(72.dp, 400.dp)),
                 { setKeyboardVisible(false) }, { md, selection -> writeFile(md, selection) })
             else if (!inline) WritingTools(s, ::current, ime, s.toolsOpen, { s.toolsOpen = !s.toolsOpen }, ::applyPatch,

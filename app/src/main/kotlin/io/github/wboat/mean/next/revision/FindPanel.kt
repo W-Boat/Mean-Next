@@ -1,23 +1,30 @@
 package io.github.wboat.mean.next.revision
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
@@ -32,6 +39,28 @@ internal class FindInput(selection: String) {
     var selectionOnly by mutableStateOf(false)
 }
 
+@Composable private fun FindField(value: String, hint: String, modifier: Modifier, onEdit: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    BasicTextField(value, onEdit, modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .semantics { contentDescription = hint }.drawBehind {
+            val width = if (focused) 1.dp.toPx() else 1f
+            val y = size.height - width / 2
+            drawLine(if (focused) colors.primary else colors.outlineVariant, Offset(0f, y), Offset(size.width, y), width)
+        }.padding(horizontal = 8.dp, vertical = 10.dp), maxLines = 4,
+        textStyle = TextStyle(color = colors.onSurface, fontSize = 16.sp, lineHeight = 24.sp),
+        cursorBrush = SolidColor(colors.primary), interactionSource = interaction,
+        decorationBox = { field ->
+            Box(contentAlignment = Alignment.CenterStart) {
+                if (value.isEmpty()) Text(hint, color = colors.onSurfaceVariant, fontSize = 15.sp,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                field()
+            }
+        })
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun FindPanel(s: Studio, doc: RevisionDocument, origin: Bounds, input: FindInput) {
     val replacing = input.replacing
     val search = Search(input.query, input.caseSensitive, if (input.selectionOnly) origin else doc.all)
@@ -82,9 +111,10 @@ internal class FindInput(selection: String) {
         val value = input.replacement
         preview = { check -> found.replace(doc.text, value, picks, check) }
     }
+    val gutter = numberWidth(count)
     Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Field(input.query, stringResource(R.string.revision_find_field), Modifier.weight(1f).heightIn(max = 76.dp).testTag("find-text"),
-            singleLine = false) { input.query = it }
+        FindField(input.query, stringResource(R.string.revision_find_field),
+            Modifier.weight(1f).heightIn(max = 76.dp).testTag("find-text")) { input.query = it }
         if (away) IconAction(Mark.FIRST, stringResource(R.string.revision_controls)) { list.requestScrollToItem(0) }
         IconAction(Mark.PREVIOUS, stringResource(R.string.revision_previous), enabled = count > 0) { step(-1) }
         IconAction(Mark.NEXT, stringResource(R.string.revision_next), enabled = count > 0) { step(1) }
@@ -92,44 +122,46 @@ internal class FindInput(selection: String) {
     }
     LazyColumn(Modifier.fillMaxWidth().testTag("find-results"), state = list) {
         item(key = "controls", contentType = "controls") {
-            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (count > 0) {
                     val announce = stringResource(R.string.revision_announce, current + 1, count)
                     Text(stringResource(R.string.revision_count, current + 1, count),
-                        Modifier.padding(horizontal = 8.dp).clearAndSetSemantics {
+                        Modifier.align(Alignment.CenterVertically).padding(start = 8.dp, end = 4.dp).clearAndSetSemantics {
                             this[SemanticsProperties.TestTag] = "find-count"
                             contentDescription = announce
                             liveRegion = LiveRegionMode.Polite
-                        }, color = colors.primary, fontSize = 14.sp)
+                        }, color = colors.onSurfaceVariant, fontSize = 13.sp)
                 }
                 TextButton(onClick = { input.replacing = !replacing }, modifier = Modifier.testTag("find-replace")
-                    .heightIn(min = 48.dp).semantics { this.selected = replacing }) {
-                    Glyph(Mark.REPLACE, colors.primary, Modifier.size(18.dp))
+                    .heightIn(min = 48.dp).semantics { this.selected = replacing }, contentPadding = PaddingValues(horizontal = 6.dp)) {
+                    val ink = if (replacing) colors.primary else colors.onSurface
+                    Glyph(Mark.REPLACE, ink, Modifier.size(18.dp))
                     Spacer(Modifier.width(4.dp))
-                    Text(stringResource(R.string.revision_replace))
+                    Text(stringResource(R.string.revision_replace), color = ink)
                 }
                 if (!origin.empty) Option(stringResource(R.string.revision_part), input.selectionOnly) { input.selectionOnly = it }
                 Option(stringResource(R.string.revision_case), input.caseSensitive) { input.caseSensitive = it }
                 IconAction(Mark.RETURN, stringResource(R.string.revision_origin)) { s.returnToOrigin() }
             }
             if (replacing) {
-                Field(input.replacement, stringResource(R.string.revision_replace_field), Modifier.testTag("replace-text"),
-                    singleLine = false) { input.replacement = it }
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+                FindField(input.replacement, stringResource(R.string.revision_replace_field),
+                    Modifier.testTag("replace-text")) { input.replacement = it }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Option(stringResource(R.string.revision_pick_all), count > 0 && chosen == count, count > 0) {
                         all = it
                         exceptions.clear()
                     }
                     TextButton(onClick = { prepare(Picks(false, setOf(current))) }, enabled = current >= 0,
                         modifier = Modifier.testTag("find-current").heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.revision_current))
+                        Text(stringResource(R.string.revision_current), color = if (current >= 0) colors.onSurface else colors.onSurfaceVariant)
                     }
                     TextButton(onClick = { prepare(selected) }, enabled = chosen > 0,
                         modifier = Modifier.testTag("find-preview").heightIn(min = 48.dp)) {
-                        Text(stringResource(R.string.revision_chosen, chosen))
+                        Text(stringResource(R.string.revision_chosen, chosen), fontWeight = FontWeight.Medium)
                     }
                 }
             }
+            if (count > 0) HorizontalDivider(thickness = Dp.Hairline, color = colors.outlineVariant)
             if (count == 0) Notice(stringResource(when {
                 input.query.isEmpty() -> R.string.revision_query_hint
                 result == null -> R.string.revision_working
@@ -142,9 +174,13 @@ internal class FindInput(selection: String) {
         items(count, key = { found.start((offset + it) % count) }, contentType = { "match" }) { row ->
             val index = (offset + row) % count
             val active = index == current
-            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                .then(if (active) Modifier.background(colors.secondaryContainer) else Modifier),
-                verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().drawBehind {
+                if (active) {
+                    val x = 1.dp.toPx()
+                    val mid = size.height / 2
+                    drawLine(colors.primary, Offset(x, mid - 9.dp.toPx()), Offset(x, mid + 9.dp.toPx()), 2.dp.toPx())
+                }
+            }, verticalAlignment = Alignment.CenterVertically) {
                 if (replacing) {
                     val label = stringResource(R.string.revision_pick_one, index + 1)
                     Checkbox(index in selected, onCheckedChange = {
@@ -154,11 +190,16 @@ internal class FindInput(selection: String) {
                 val start = found.start(index)
                 val end = found.end(index)
                 Row(Modifier.weight(1f).heightIn(min = 48.dp).semantics { this.selected = active }
-                    .clickable(role = Role.Button) { jump(found, index) }.padding(8.dp),
+                    .clickable(role = Role.Button) { jump(found, index) }.padding(start = if (replacing) 0.dp else 8.dp,
+                        end = 8.dp, top = 8.dp, bottom = 8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text((index + 1).toString(), Modifier.padding(end = 8.dp), color = colors.onSurfaceVariant, fontSize = 13.sp)
-                    ContextLine(doc.text, start, end, doc.text.excerpt(start, end).replace("\r\n", "↵")
-                        .replace('\n', '↵').replace('\r', '↵'), primary = true)
+                    Text((index + 1).toString(), Modifier.width(gutter), textAlign = TextAlign.End, fontSize = 13.sp,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                        color = if (active) colors.primary else colors.onSurfaceVariant)
+                    val value = doc.text.excerpt(start, end).replace("\r\n", "↵").replace('\n', '↵').replace('\r', '↵')
+                        .replace('\u2028', '↵').replace('\u2029', '↵')
+                    Text(contextLine(doc.text, start, end, value, colors), Modifier.padding(start = 12.dp),
+                        fontSize = 15.sp, lineHeight = 23.sp, color = colors.onSurface)
                 }
             }
         }

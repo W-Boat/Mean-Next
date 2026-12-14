@@ -1,6 +1,7 @@
 package io.github.wboat.mean.next.tools
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
@@ -177,7 +178,7 @@ private val common = listOf(Command.COPY, Command.PASTE, Command.REDO, Command.F
 
 @Composable internal fun ToolPanel(
     panel: PanelState, buttons: ToolButtons, rows: Int, count: Int, toggleExtend: () -> Unit,
-    edit: (ToolKey?) -> Unit, save: (Toolbox, Int) -> Boolean, quick: () -> Unit,
+    edit: (ToolKey?) -> Unit, save: (Toolbox, Int) -> Boolean, collapse: (() -> Unit)?, quick: () -> Unit,
 ) {
     val tools = buttons.tools
     val shelf = panel.shelf
@@ -186,16 +187,30 @@ private val common = listOf(Command.COPY, Command.PASTE, Command.REDO, Command.F
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val unit = when (shelf) { Shelf.SYMBOLS -> 49.dp; Shelf.MARKDOWN -> 60.dp; else -> 64.dp }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceEvenly) {
-            for (tab in Shelf.entries) {
-                val active = tab == shelf
-                Action(stringResource(tab.label), Modifier.testTag("tool-tab-${tab.name}").semantics { selected = active }
-                    .then(if (active) Modifier.background(colors.primary.copy(.08f), RoundedCornerShape(12.dp)) else Modifier), active) {
-                    panel.shelf = tab
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.SpaceAround) {
+                for (tab in Shelf.entries) {
+                    val active = tab == shelf
+                    Box(Modifier.testTag("tool-tab-${tab.name}").semantics { selected = active }
+                        .sizeIn(minWidth = 48.dp, minHeight = 48.dp).clickable(role = Role.Tab) { panel.shelf = tab },
+                        contentAlignment = Alignment.Center) {
+                        Text(stringResource(tab.label), Modifier.padding(horizontal = 8.dp, vertical = 10.dp), fontSize = 15.sp,
+                            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (active) colors.onSurface else colors.onSurfaceVariant)
+                        if (active) Box(Modifier.align(Alignment.BottomCenter).width(22.dp).height(2.dp)
+                            .background(colors.onSurface, RoundedCornerShape(1.dp)))
+                    }
+                }
+            }
+            if (collapse != null) {
+                val label = stringResource(R.string.tool_close)
+                Box(Modifier.size(48.dp).testTag("more").semantics { contentDescription = label }
+                    .clickable(role = Role.Button, onClick = collapse), contentAlignment = Alignment.Center) {
+                    Glyph(Mark.NEXT, colors.onSurfaceVariant, Modifier.size(18.dp))
                 }
             }
         }
+        Spacer(Modifier.height(8.dp))
         key(shelf) {
             LazyVerticalGrid(GridCells.Adaptive(unit * scale), Modifier.weight(1f).testTag("tool-grid-${shelf.name}"),
                 state = grid, contentPadding = PaddingValues(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {

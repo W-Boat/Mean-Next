@@ -363,7 +363,7 @@ class StudioTest {
             app.openDesk("find")
             repeat(4) { settle() }
             node("find-text")
-            node("find-count")
+            awaitNode("find-count")
             draw("37-find")
             touch("find-replace")
             val edit = node("replace-text").config[SemanticsActions.SetText].action
@@ -372,6 +372,7 @@ class StudioTest {
             draw("38-replace")
             touch("find-preview")
             repeat(3) { settle() }
+            awaitNode("find-confirm")
             node("revision-preview")
             draw("39-preview")
             assertEquals(original, app.book?.snapshot())
@@ -421,6 +422,9 @@ class StudioTest {
             touch("tool-tab-PINS"); touch("tool-rows-2")
             assertEquals(2, app.prefs.toolRows)
             draw("45-pins")
+            touch("order-s:“”")
+            draw("61-pin-selected")
+            touch("order-s:“”")
             touch("tool-tab-TEMPLATES"); touch("template-new")
             node("template-name")
             draw("46-template")
@@ -485,6 +489,46 @@ class StudioTest {
             app.closeDesk(); settle()
             native.setSelection(0, dialogue.length); native.requestRewrite()
             instruction(); draw("53-large-instruction")
+        }
+    }
+
+    @Test fun longAnswerCanFoldWithoutDiscardingTheReplyOrItsTarget() {
+        render(handwritten(passage, Preferences(motion = false, warm = true))) {
+            app.ask(false, inline = true)
+            val q = requireNotNull(app.question)
+            q.input = "怎么让结尾再含蓄一点？"
+            q.answer = "先收掉最后一句，停在她把行李箱拉近的地方。读者已经看见她做了决定。\n\n" +
+                "那张车票还可以再出现一次。她上车前把票角捋平，这回没有再折回去。让手上的动作替她说完。\n\n" +
+                "开头的钟慢了七分钟。要是想把这个细节也收回来，可以在车开之后，让她看一眼腕表。"
+            q.style = "展开"; q.complete = true
+            settle(); node("card-text"); draw("62-answer-card")
+            touch("card-fold"); assertEquals(1, q.cardStep); draw("63-answer-edge")
+            touch("card-handle"); assertEquals(3, q.cardStep)
+            touch("向上展开"); assertEquals(4, q.cardStep); draw("64-answer-full")
+            assertSame(q, app.question); assertEquals(passage, native.editableText.toString())
+            touch("关闭回答"); assertNull(app.question)
+            app.ask(false, inline = true)
+            val short = requireNotNull(app.question)
+            short.answer = "让车票再出现一次。"; short.complete = true
+            settle(); node("inline"); assertFalse(short.docked)
+        }
+    }
+
+    @Test fun localChecklistKeepsOnlyVisibleTextAndPreservesTheAuthor() {
+        render(handwritten(passage, Preferences(motion = false))) {
+            app.ask(false, inline = true)
+            val q = requireNotNull(app.question)
+            val raw = """{"surfaceUpdate":{"surfaceId":"plan","components":[{"id":"root","component":{"Column":{"children":{"explicitList":["title","note","line","one","two","three"]}}}},{"id":"title","component":{"Text":{"text":{"literalString":"候车室这一场"},"usageHint":"h1"}}},{"id":"note","component":{"Text":{"text":{"literalString":"把决定藏在动作里。通读一遍，看看这三处够不够。"}}}},{"id":"line","component":{"Divider":{}}},{"id":"one","component":{"CheckBox":{"label":{"literalString":"开头留下慢了七分钟的钟"},"value":{"literalBoolean":true}}}},{"id":"two","component":{"CheckBox":{"label":{"literalString":"让票角的折痕再出现一次"},"value":{"literalBoolean":false}}}},{"id":"three","component":{"CheckBox":{"label":{"literalString":"试着删去最后一句"},"value":{"literalBoolean":false}}}}]}}
+{"beginRendering":{"surfaceId":"plan","root":"root"}}"""
+            val surface = requireNotNull(io.github.wboat.mean.next.ai.parseAnswerSurface(raw))
+            q.style = "A2UI"; q.surface = surface; q.answer = surface.plainText; q.complete = true
+            draw("65-checklist"); touch("card-check-4"); draw("66-checked")
+            assertTrue(q.chosen.contains("- [x] 让票角")); assertFalse(q.chosen.contains("surfaceUpdate"))
+            assertNull(q.worker); assertEquals(passage, native.editableText.toString())
+            touch("card-fold"); touch("card-handle"); assertTrue(q.surface!!.items[4].checked)
+            touch("card-adopt"); await { !app.blocked }; settle()
+            assertEquals(passage + "\n" + q.answer, native.editableText.toString())
+            applyPatch(requireNotNull(app.undo())); assertEquals(passage, native.editableText.toString())
         }
     }
 

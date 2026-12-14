@@ -38,8 +38,7 @@
     <string name="revision_edit">返回调整</string>
     <string name="revision_confirm_replace">确认替换 %1$d 处</string>
     <string name="revision_confirm_format">确认整理 %1$d 处</string>
-    <string name="revision_before">改前</string>
-    <string name="revision_after">改后</string>
+    <string name="revision_change">第 %1$d 处，改前，%2$s\n改后，%3$s</string>
     <string name="revision_empty">无</string>
     <string name="revision_no_changes">没有需要修改的地方。</string>
     <string name="revision_oversized">改动范围较大，无法直接撤销。确认后可从文稿历史恢复原文。</string>

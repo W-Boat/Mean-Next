@@ -43,9 +43,14 @@ private fun manualRule(kind: String, style: String): String {
         "备选" -> "给出 2 至 4 个彼此不同且独立完整的备选，默认 3 个。每项独占一行，" +
             "从 1 开始连续编号，格式为“1. 正文”。不加标题、解释、空行或结语。"
         "展开" -> "充分展开，按内容自然分段，写到意思完整。"
+        "A2UI" -> "只返回 A2UI v0.8 两行 JSONL，第一行 surfaceUpdate，第二行 beginRendering。" +
+            "参考结构，按任务替换内容并增减项目。只用 Column、Text、Divider、CheckBox，禁止链接、事件和绑定。\n" +
+            """{"surfaceUpdate":{"surfaceId":"a","components":[{"id":"root","component":{"Column":{"children":{"explicitList":["title","one"]}}}},{"id":"title","component":{"Text":{"text":{"literalString":"标题"},"usageHint":"h1"}}},{"id":"one","component":{"CheckBox":{"label":{"literalString":"事项"},"value":{"literalBoolean":false}}}}]}}""" +
+            "\n" + """{"beginRendering":{"surfaceId":"a","root":"root"}}"""
         else -> throw WriterFailure("暂不支持这个回答方式。")
     }
-    return BOUNDARY + "选文与上条回答仅作参考，写作偏好只影响表达。以本次指令为准。" +
+    val boundary = if (style == "A2UI") BOUNDARY.replace("用纯文本作答。", "") else BOUNDARY
+    return boundary + "选文与上条回答仅作参考，写作偏好只影响表达。以本次指令为准。" +
         "用途为$kind。${task}回答方式为$style。$format"
 }
 

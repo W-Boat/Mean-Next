@@ -145,8 +145,8 @@ private fun LazyListState.numbered(): List<Any> {
             val buttons = ToolButtons(s, host, tools, ime, extend, ::use, ::pin)
             val colors = MaterialTheme.colorScheme
             Column(Modifier.fillMaxWidth()) {
-                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outlineVariant)
-                Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                HorizontalDivider(Modifier.padding(horizontal = 18.dp), thickness = .5.dp, color = colors.outlineVariant)
+                if (!expanded || show || draft) Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (show) {
                         buttons.Key(editing[Command.UNDO.ordinal], compact = true)
                         Spacer(Modifier.width(1.dp).height(15.dp).background(colors.outlineVariant))
@@ -166,11 +166,11 @@ private fun LazyListState.numbered(): List<Any> {
                         q != null -> R.string.tool_continue
                         else -> R.string.tool_ask
                     })
-                    Fixed(if (q == null) Mark.ASK else Mark.CONTINUE, askLabel, "ask", primary = true,
-                        enabled = !s.blocked && !draft, text = !show && wide && !host.filling) {
+                    if (!draft) Fixed(if (q == null) Mark.ASK else Mark.CONTINUE, askLabel, "ask", primary = q != null,
+                        enabled = !s.blocked, text = q != null && !show && wide && !host.filling) {
                         if (host.ready() != null) ask(false)
                     }
-                    Fixed(if (expanded) Mark.CLOSE else Mark.TOOLS, stringResource(if (expanded) R.string.tool_close else R.string.tool_more),
+                    Fixed(if (expanded) Mark.NEXT else Mark.TOOLS, stringResource(if (expanded) R.string.tool_close else R.string.tool_more),
                         "more", selected = expanded) {
                         if (ime && !expanded && tight) visibility(false)
                         toggle()
@@ -182,7 +182,7 @@ private fun LazyListState.numbered(): List<Any> {
                     if (draft) TemplateEditor(original, tools, { draft = false }) { item ->
                         val base = if (count == 2 && tools.split == null) tools.copy(split = tools.boundary) else tools
                         if (save(base.update(original, item))) draft = false
-                    } else ToolPanel(panel, buttons, rows, count, { extend = !extend }, ::edit, ::save) {
+                    } else ToolPanel(panel, buttons, rows, count, { extend = !extend }, ::edit, ::save, if (show) null else toggle) {
                         if (host.ready() != null) { s.toolsOpen = false; s.ask(false, quick = true) }
                     }
                 }
@@ -202,13 +202,12 @@ private fun LazyListState.numbered(): List<Any> {
 @Composable private fun Fixed(mark: Mark, label: String, tag: String, primary: Boolean = false, selected: Boolean = false,
                               enabled: Boolean = true, text: Boolean = false, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val tint = when { !enabled -> colors.onSurface.copy(.35f); primary || selected -> colors.primary; else -> colors.onSurface }
+    val tint = when { !enabled -> colors.onSurface.copy(.35f); primary -> colors.primary; else -> colors.onSurface.copy(.82f) }
     Row(Modifier.testTag(tag).height(48.dp).widthIn(48.dp, 116.dp).clip(RoundedCornerShape(12.dp))
-        .then(if (selected) Modifier.background(colors.primary.copy(.09f)) else Modifier)
         .semantics { if (!text) contentDescription = label; if (selected) this.selected = true }
         .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
         horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
-        Glyph(mark, tint)
+        Glyph(mark, tint, Modifier.size(21.dp))
         if (text) Text(label, Modifier.padding(start = 5.dp, end = 6.dp), fontSize = 14.sp, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

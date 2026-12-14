@@ -175,7 +175,7 @@ internal fun requestSummary(s: Studio, q: Question): String {
 private val kinds = mapOf("讨论" to R.string.inline_discussion, "续写" to R.string.glyph_continue,
     "仿写" to R.string.inline_imitate, "反驳" to R.string.inline_rebut, "陪伴" to R.string.inline_companion)
 private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.string.inline_rhetorical,
-    "备选" to R.string.inline_options, "展开" to R.string.inline_expand)
+    "备选" to R.string.inline_options, "展开" to R.string.inline_expand, "A2UI" to R.string.inline_surface)
 
 @Composable internal fun scopeSummary(q: Question, summary: String): String {
     val intent = if (q.rewrite) R.string.glyph_rewrite else kinds[q.kind]

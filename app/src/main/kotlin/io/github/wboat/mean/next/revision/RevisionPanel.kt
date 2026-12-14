@@ -3,30 +3,33 @@ package io.github.wboat.mean.next.revision
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
@@ -87,7 +90,7 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
 @Composable private fun TitleBar(s: Studio, title: String, detail: String = "", canReturn: Boolean = false) {
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         Text(title, Modifier.padding(start = 8.dp).weight(1f).semantics { heading() },
-            fontSize = 17.sp, fontWeight = FontWeight.Medium)
+            fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
         if (detail.isNotEmpty()) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
         if (canReturn) IconAction(Mark.RETURN, stringResource(R.string.revision_origin)) { s.returnToOrigin() }
         IconAction(Mark.CLOSE, stringResource(R.string.revision_close, title)) { s.closeDesk() }
@@ -125,11 +128,11 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
 }
 
 @Composable internal fun Option(label: String, active: Boolean, enabled: Boolean = true, change: (Boolean) -> Unit) {
-    Row(Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp))
+    Row(Modifier.heightIn(min = 48.dp)
         .toggleable(active, enabled = enabled, role = Role.Checkbox, onValueChange = change)
-        .padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        .padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
         Checkbox(active, null, enabled = enabled)
-        Text(label, Modifier.padding(start = 6.dp), fontSize = 14.sp, lineHeight = 20.sp,
+        Text(label, Modifier.padding(start = 4.dp), fontSize = 14.sp, lineHeight = 20.sp,
             color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -153,13 +156,13 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
         Option(stringResource(R.string.revision_fold), rules.fold) { rules = rules.copy(fold = it) }
         Option(stringResource(R.string.revision_gap), rules.gap) { rules = rules.copy(gap = it) }
         if (markdown) Notice(stringResource(R.string.revision_md_hint))
-        Button(onClick = {
+        TextButton(onClick = {
             val scope = if (selection) origin else doc.all
             val options = rules
             preview = { check -> doc.text.formatEdits(markdown, scope, options, check) }
         }, enabled = rules.trim || rules.fold || rules.gap || rules.indent != Indent.Keep,
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("format-preview")) {
-            Text(stringResource(R.string.revision_preview))
+            modifier = Modifier.align(Alignment.End).heightIn(min = 48.dp).testTag("format-preview")) {
+            Text(stringResource(R.string.revision_preview), fontSize = 15.sp, fontWeight = FontWeight.Medium)
         }
     }
 }
@@ -178,23 +181,25 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
     val mode = if (replace) "find" else "format"
     val title = stringResource(if (replace) R.string.revision_preview_replace else R.string.revision_preview_format)
     BackHandler { if (busy) s.closeDesk() else back() }
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp), verticalAlignment = Alignment.CenterVertically) {
         IconAction(Mark.BACK, stringResource(R.string.revision_edit), enabled = !busy) { back() }
-        Text(title, Modifier.padding(end = 8.dp).semantics { heading() }, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+        Text(title, Modifier.padding(end = 8.dp).semantics { heading() },
+            fontSize = 16.sp, lineHeight = 24.sp, fontWeight = FontWeight.Medium)
         if (plan != null && plan.edits.isNotEmpty()) {
-            Button(onClick = {
+            Spacer(Modifier.weight(1f))
+            TextButton(onClick = {
                 if (doc.current(s.book) && s.desk == mode && !s.deskBusy) s.commitChanges(plan.edits)
             }, modifier = Modifier.heightIn(min = 48.dp).testTag("$mode-confirm"), enabled = !busy && !plan.tooLarge,
-                contentPadding = PaddingValues(horizontal = 14.dp)) {
-                Text(stringResource(if (replace) R.string.revision_confirm_replace else R.string.revision_confirm_format, plan.edits.size))
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)) {
+                Text(stringResource(if (replace) R.string.revision_confirm_replace else R.string.revision_confirm_format, plan.edits.size),
+                    fontSize = 15.sp, lineHeight = 22.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End)
             }
         }
     }
-    val before = stringResource(R.string.revision_before)
-    val after = stringResource(R.string.revision_after)
-    val empty = stringResource(R.string.revision_empty)
+    val empty = AnnotatedString(stringResource(R.string.revision_empty))
     val colors = MaterialTheme.colorScheme
-    LazyColumn(Modifier.fillMaxWidth().testTag("revision-preview")) {
+    val gutter = numberWidth(plan?.edits?.size ?: 0)
+    LazyColumn(Modifier.fillMaxWidth().testTag("revision-preview"), contentPadding = PaddingValues(bottom = 8.dp)) {
         item(key = "status", contentType = "notice") {
             when {
                 busy -> Notice(stringResource(R.string.revision_busy))
@@ -206,17 +211,26 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
             }
         }
         if (plan != null) itemsIndexed(plan.edits, key = { _, edit -> edit.start }, contentType = { _, _ -> "change" }) { index, edit ->
-            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !busy, role = Role.Button) {
+            val old = doc.text.excerpt(edit.start, edit.end).visibleSpaces()
+            val new = edit.value.excerpt(0, edit.value.length).visibleSpaces()
+            val before = contextLine(doc.text, edit.start, edit.end, old, colors, removed = true).ifEmpty { empty }
+            val left = plan.context(doc.text, index, before = true)
+            val right = plan.context(doc.text, index, before = false)
+            val after = contextLine(left + right, left.length, left.length, new, colors).ifEmpty { empty }
+            val description = stringResource(R.string.revision_change, index + 1, before.text, after.text)
+            if (index > 0) HorizontalDivider(Modifier.padding(start = gutter + 20.dp, end = 8.dp),
+                thickness = Dp.Hairline, color = colors.outlineVariant)
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable(enabled = !busy, role = Role.Button) {
                 if (doc.current(s.book)) s.jumpTo(edit.start, edit.end)
-            }.padding(horizontal = 8.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                val old = doc.text.excerpt(edit.start, edit.end).visibleSpaces().ifEmpty { empty }
-                val new = edit.value.excerpt(0, edit.value.length).visibleSpaces().ifEmpty { empty }
-                ContextLine(doc.text, edit.start, edit.end, old, before)
-                val left = plan.context(doc.text, index, before = true)
-                val right = plan.context(doc.text, index, before = false)
-                ContextLine(left + right, left.length, left.length, new, after, true)
+            }.padding(horizontal = 8.dp, vertical = 12.dp)) {
+                Text((index + 1).toString(), Modifier.alignByBaseline().width(gutter).clearAndSetSemantics {},
+                    color = colors.onSurfaceVariant, fontSize = 13.sp, textAlign = TextAlign.End)
+                Column(Modifier.alignByBaseline().weight(1f).padding(start = 12.dp)
+                    .clearAndSetSemantics { contentDescription = description }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(before, color = colors.onSurfaceVariant, fontSize = 15.sp, lineHeight = 23.sp)
+                    Text(after, color = colors.onSurface, fontSize = 15.sp, lineHeight = 23.sp)
+                }
             }
-            HorizontalDivider(color = colors.outlineVariant)
         }
     }
 }
@@ -231,18 +245,22 @@ private fun String.visibleSpaces() = replace("\r\n", "\n").map {
     }
 }.joinToString("")
 
-@Composable internal fun ContextLine(
-    text: String, start: Int, end: Int, value: String, label: String = "", primary: Boolean = false,
-) {
-    val colors = MaterialTheme.colorScheme
-    val head = text.excerpt(maxOf(0, start - 14), start).replace('\n', ' ').replace('\r', ' ')
-    val tail = text.excerpt(end, minOf(text.length, end + 14)).replace('\n', ' ').replace('\r', ' ')
-    Text(buildAnnotatedString {
-        if (label.isNotEmpty()) withStyle(SpanStyle(color = colors.onSurfaceVariant, fontSize = 13.sp)) { append("$label  ") }
-        append(head)
-        withStyle(SpanStyle(color = if (primary) colors.primary else colors.onSurface,
-            background = if (primary) colors.secondaryContainer else colors.surfaceVariant,
-            fontWeight = FontWeight.Medium)) { append(value) }
-        append(tail)
-    }, fontSize = 15.sp, lineHeight = 22.sp)
+@Composable internal fun numberWidth(count: Int) = with(LocalDensity.current) {
+    (count.toString().length * 9).sp.toDp().coerceAtLeast(16.dp)
+}
+
+// Look past the displayed context by up to one surrogate pair to detect a clipped line.
+internal fun contextLine(
+    text: String, start: Int, end: Int, value: String, colors: ColorScheme, removed: Boolean = false,
+) = buildAnnotatedString {
+    val limit = 8
+    val head = text.excerpt(maxOf(0, start - limit - 2), start).takeLastWhile { !it.lineBreak() }
+    val tail = text.excerpt(end, end + minOf(text.length - end, limit + 2)).takeWhile { !it.lineBreak() }
+    if (head.length > limit) append('…')
+    append(head.excerpt(maxOf(0, head.length - limit), head.length))
+    val emphasis = if (removed) SpanStyle(textDecoration = TextDecoration.LineThrough)
+        else SpanStyle(color = colors.primary, fontWeight = FontWeight.Medium)
+    withStyle(emphasis) { append(value) }
+    append(tail.excerpt(0, minOf(limit, tail.length)))
+    if (tail.length > limit) append('…')
 }
