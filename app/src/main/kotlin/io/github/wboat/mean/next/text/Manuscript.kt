@@ -6,6 +6,9 @@ internal data class Target(val id: String, val revision: Long, val start: Int, v
 
 internal data class Patch(val at: Int, val removed: Int, val inserted: String, val start: Int, val end: Int)
 
+/** Half-open UTF-16 range in the original revision, before any change in this batch. */
+internal data class TextChange(val start: Int, val end: Int, val value: String)
+
 /** Confined to the editor thread. All offsets are UTF-16 offsets, like EditText's. */
 internal class Manuscript(
     val id: String, initial: String, start: Int, end: Int, initialInk: List<InkRange> = emptyList(),
@@ -15,6 +18,8 @@ internal class Manuscript(
     private enum class Group { TYPING, BACKSPACE, DELETE, COMPOSITION }
 
     private val body = GapBuffer(initial)
+    private val blocks = TextBlocks(initial)
+    private var frozen: FrozenText? = FrozenText(0L, listOf(initial))
     private var unpaired = countUnpaired(0, body.length)
     private val history = ArrayDeque<Edit>()
     private val future = ArrayDeque<Edit>()
@@ -39,7 +44,23 @@ internal class Manuscript(
         select(start, end)
     }
 
-    fun snapshot(): String = body.slice(0, length)
+    /** Capture on the editor thread. Joining the immutable blocks can wait for the IO thread. */
+    fun freeze(): FrozenText = frozen ?: blocks.freeze(revision).also { frozen = it }
+
+    fun snapshot(): String = freeze().snapshot()
+
+    private fun readText(from: Int, to: Int): String =
+        if (from == 0 && to == length) snapshot() else body.slice(from, to)
+
+    fun counts(punctuation: Boolean = true, englishWords: Boolean = false): WritingCounts =
+        blocks.counts(minOf(start, end), maxOf(start, end), ink, punctuation, englishWords)
+
+    private fun updateBody(at: Int, removed: Int, value: String) {
+        body.replace(at, removed, value)
+        blocks.changed(at, removed, value.length, length, body::slice)
+        revision++
+        frozen = null
+    }
 
     fun containsInk(a: Int, b: Int): Boolean = ink.intersects(minOf(a, b), maxOf(a, b))
 
@@ -48,7 +69,7 @@ internal class Manuscript(
         val a = from.coerceAtLeast(0)
         val b = to.coerceAtMost(length)
         if (a >= b) return ""
-        val text = body.slice(if (splitsPair(a)) a + 1 else a, if (splitsPair(b)) b - 1 else b)
+        val text = readText(if (splitsPair(a)) a + 1 else a, if (splitsPair(b)) b - 1 else b)
         return if (hasCompleteUtf16 || text.hasCompletePairs()) text else ""
     }
 
@@ -99,7 +120,7 @@ internal class Manuscript(
     fun target(): Target {
         val a = minOf(start, end)
         val b = maxOf(start, end)
-        return Target(id, revision, a, b, body.slice(a, b))
+        return Target(id, revision, a, b, readText(a, b))
     }
 
     /** Keep active through the commit delta, then close on commit or focus loss. */
@@ -136,7 +157,7 @@ internal class Manuscript(
 
     private fun edit(
         at: Int, removed: Int, value: String, a: Int, b: Int, kind: Group?,
-        addedInk: List<InkRange> = emptyList(), inkOnly: Boolean = false,
+        addedInk: List<InkRange> = emptyList(), inkOnly: Boolean = false, discardHistory: Boolean = false,
     ) {
         clear(future)
         val before = if (hasCompleteUtf16) 0 else countUnpaired(at, removed)
@@ -145,11 +166,13 @@ internal class Manuscript(
         val from = if (splitsPair(at)) at - 1 else at
         val to = if (splitsPair(at + removed)) at + removed + 1 else at + removed
         val added = value.length + (to - from - removed)
-        val undo = buildInverse(from, to, added, kind)
+        val undo = if (discardHistory) {
+            clear(history)
+            null
+        } else buildInverse(from, to, added, kind)
         ranges = ink.spliceInk(from, to, added, addedInk)
-        body.replace(at, removed, value)
+        updateBody(at, removed, value)
         unpaired += countUnpaired(at, value.length) - before
-        revision++
         setSelection(a, b)
         // A cancelled composition or reinserted surrogate can restore the original.
         if (undo == null) {
@@ -159,6 +182,7 @@ internal class Manuscript(
         val (inverse, originalInk) = undo
         if (!inkOnly && inverse.removed == inverse.inserted.length && body.matches(inverse.at, inverse.inserted)) {
             ranges = ink.spliceInk(inverse.at, inverse.at + inverse.removed, inverse.removed, originalInk)
+            blocks.invalidateInk(inverse.at, inverse.at + inverse.removed)
             boundary()
             return
         }
@@ -181,11 +205,74 @@ internal class Manuscript(
             inkOverride != null -> inkOverride.normalizedInk(value)
             same -> return null
             value.isEmpty() || !containsInk(at, until) -> emptyList()
-            else -> ink.clippedInk(at, until).formattedInk(body.slice(at, until), value, minOf(selectStart, selectEnd) - at)
+            else -> ink.clippedInk(at, until).formattedInk(readText(at, until), value, minOf(selectStart, selectEnd) - at)
         }
         if (same && replacement == ink.clippedInk(at, until)) return null
         edit(at, until - at, value, selectStart, selectEnd, null, replacement, inkOnly = same)
         return Patch(at, until - at, value, start, end)
+    }
+
+    private data class Batch(val from: Int, val to: Int, val size: Int) {
+        val oversized: Boolean get() = to - from > MAX_CHARS || size > MAX_CHARS
+    }
+
+    private fun unchanged(edit: TextChange) = edit.end - edit.start == edit.value.length &&
+        body.matches(edit.start, edit.value)
+
+    private fun batch(edits: List<TextChange>): Batch? {
+        if (composing || !hasCompleteUtf16) return null
+        var previous = 0
+        var from = -1
+        var to = 0
+        var delta = 0L
+        for (change in edits) {
+            val (a, b, text) = change
+            if (a !in previous..length || b !in a..length || splitsPair(a) || splitsPair(b) ||
+                !text.hasCompletePairs()) return null
+            previous = b
+            if (unchanged(change)) continue
+            if (from < 0) from = a
+            to = b
+            delta += text.length - (b - a)
+        }
+        if (from < 0 || length + delta > Int.MAX_VALUE) return null
+        return Batch(from, to, (to - from + delta).toInt())
+    }
+
+    /** The native editor receives a single patch. Budget both its inverse and its redo. */
+    fun exceedsUndoLimit(edits: List<TextChange>): Boolean = batch(edits)?.oversized == true
+
+    /** Sorted, disjoint edits form one undo step. Validate the entire list before touching history. */
+    fun applyChanges(edits: List<TextChange>): Patch? {
+        val plan = batch(edits) ?: return null
+        val (from, to, size) = plan
+        val text = StringBuilder(size)
+        val marks = mutableListOf<InkRange>()
+        var cursor = from
+        var anchor = start
+        var caret = end
+        for (change in edits) {
+            if (unchanged(change)) continue
+            val (a, b, value) = change
+            marks.appendInk(ink, cursor, a, text.length)
+            body.appendTo(text, cursor, a)
+            // Map both directional endpoints in original coordinates. An insertion moves
+            // a caret at its position forward, a selected replacement stays selected.
+            fun map(original: Int, current: Int, lower: Boolean): Int = when {
+                original < a -> current
+                original >= b -> current + value.length - (b - a)
+                original == a || lower -> from + text.length
+                else -> from + text.length + value.length
+            }
+            anchor = map(start, anchor, start < end)
+            caret = map(end, caret, end < start)
+            text.append(value)
+            cursor = b
+        }
+        val value = text.toString()
+        if (size == to - from && body.matches(from, value)) return null
+        edit(from, to - from, value, anchor, caret, null, marks, discardHistory = plan.oversized)
+        return Patch(from, to - from, value, start, end)
     }
 
     fun adopt(target: Target, value: String): Patch? {
@@ -218,7 +305,7 @@ internal class Manuscript(
         val (patch, originalInk, a, b) = pop(source)
         val until = patch.at + patch.removed
         if (hasCompleteUtf16 && patch.removed <= MAX_CHARS) {
-            val text = body.slice(patch.at, until)
+            val text = readText(patch.at, until)
             val reverse = Patch(patch.at, patch.inserted.length, text, a, b)
             push(destination, Edit(reverse, ink.clippedInk(patch.at, until), patch.start, patch.end))
         } else {
@@ -226,9 +313,8 @@ internal class Manuscript(
             clear(destination)
         }
         ranges = ink.spliceInk(patch.at, until, patch.inserted.length, originalInk)
-        body.replace(patch.at, patch.removed, patch.inserted)
+        updateBody(patch.at, patch.removed, patch.inserted)
         unpaired = 0 // Every history entry starts from a complete UTF-16 state.
-        revision++
         setSelection(patch.start, patch.end)
         return patch
     }
@@ -273,7 +359,7 @@ internal class Manuscript(
             return null
         }
         val old = when {
-            prior == null -> body.slice(at, until)
+            prior == null -> readText(at, until)
             extra == 0 -> middle
             else -> body.slice(from, left) + middle + body.slice(right, to)
         }
@@ -334,10 +420,12 @@ private class GapBuffer(initial: String) {
         from == to -> ""
         to <= gap -> chars.concatToString(from, to)
         from >= gap -> chars.concatToString(from + space, to + space)
-        else -> buildString(to - from) {
-            appendRange(chars, from, gap)
-            appendRange(chars, gap + space, to + space)
-        }
+        else -> buildString(to - from) { appendTo(this, from, to) }
+    }
+
+    fun appendTo(target: StringBuilder, from: Int, to: Int) {
+        if (from < gap) target.appendRange(chars, from, minOf(gap, to))
+        if (to > gap) target.appendRange(chars, maxOf(gap, from) + space, to + space)
     }
 
     fun replace(at: Int, removed: Int, value: String) {

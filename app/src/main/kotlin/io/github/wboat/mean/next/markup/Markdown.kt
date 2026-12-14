@@ -56,7 +56,7 @@ internal class Markdown {
     }
 }
 
-private fun String.isTableDivider(): Boolean {
+internal fun String.isTableDivider(): Boolean {
     if ('|' !in this || '-' !in this) return false
     return trim().removePrefix("|").removeSuffix("|").split('|').all { cell ->
         val dashes = cell.trim().removePrefix(":").removeSuffix(":")
@@ -64,7 +64,7 @@ private fun String.isTableDivider(): Boolean {
     }
 }
 
-private class RowParser(private val line: String) {
+internal class RowParser(private val line: String) {
     private val marks = ArrayList<Mark>()
     private val end = line.length
 

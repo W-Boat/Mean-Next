@@ -86,6 +86,104 @@ class NotebookTest {
         assertArrayEquals(history, snapshot.file.readBytes())
     }
 
+    @Test fun inheritedFormatKeeps031InkAndSelectionWithoutRewritingTheHeader() {
+        val original = Draft(id(), "甲🌱乙", 4, 1, 12L, 1, -2, listOf(InkRange(1, 3)))
+        val metadata = JSONObject().put("title", original.text).put("preview", "").put("length", original.text.length)
+            .put("updated", 12L).put("start", 4).put("end", 1).put("first", 1).put("offset", -2)
+        val body = ByteBuffer.allocate(13).put(-1).putInt(1).putInt(1).putInt(3).array() + original.text.encodeToByteArray()
+        val bytes = record(original.id, metadata, body)
+        val file = File(folder.root, "${original.id}.draft").apply { writeBytes(bytes) }
+        val read = notebook().load(original.id)
+        assertEquals(-1, read.format)
+        assertEquals(original, read)
+        notebook().checkpoint(read)
+        assertArrayEquals(bytes, file.readBytes())
+        val version = notebook().versions(original.id).single()
+        assertEquals(original, notebook().readVersion(original.id, version.key))
+    }
+
+    @Test fun formatLivesInTheAuthenticatedHeaderAndSurvivesCursorUpdates() {
+        val book = notebook()
+        val plain = Draft(id(), "# 原样", 1, 2, 11L, format = 0)
+        book.save(plain)
+        val file = File(folder.root, "${plain.id}.draft")
+        val old = file.readBytes()
+        book.savePosition(plain.id, plain.updated, 2, 3, 1, -2)
+        assertEquals(plain.copy(start = 2, end = 3, first = 1, offset = -2), notebook().load(plain.id))
+        val markdown = plain.copy(format = 1)
+        book.save(markdown)
+        assertEquals(markdown, notebook().load(plain.id))
+        val fresh = file.readBytes()
+        for (format in listOf(-2, 2)) {
+            val invalid = markdown.copy(format = format)
+            assertThrows(IllegalArgumentException::class.java) { book.save(invalid) }
+            assertThrows(IllegalArgumentException::class.java) { book.checkpoint(invalid) }
+        }
+        assertArrayEquals(fresh, file.readBytes())
+        val mixed = old.copyOfRange(0, 4 + ByteBuffer.wrap(old).int) +
+            fresh.copyOfRange(4 + ByteBuffer.wrap(fresh).int, fresh.size)
+        file.writeBytes(mixed)
+        assertThrows(AEADBadTagException::class.java) { book.load(plain.id) }
+        assertThrows(AEADBadTagException::class.java) { book.save(plain) }
+        assertArrayEquals(mixed, file.readBytes())
+    }
+
+    @Test fun unknownAuthenticatedFormatCannotBeOverwrittenAsAnInheritedDraft() {
+        val original = Draft(id(), "旧稿", 0, 2, 8L)
+        val metadata = JSONObject().put("title", "旧稿").put("preview", "").put("updated", 8L)
+            .put("start", 0).put("end", 2).put("format", 3)
+        val bytes = record(original.id, metadata, original.text.encodeToByteArray())
+        val file = File(folder.root, "${original.id}.draft").apply { writeBytes(bytes) }
+        assertThrows(IOException::class.java) { notebook().load(original.id) }
+        assertThrows(IOException::class.java) { notebook().save(original) }
+        assertArrayEquals(bytes, file.readBytes())
+    }
+
+    @Test fun legacyStripMigratesOnlyWhenTheUserSavesPreferences() {
+        val file = File(folder.root, "preferences")
+        val raw = JSONObject("""{"endpoint":"https://example.org/","model":"m","apiKey":"old-key",
+            "size":18,"spacing":1.75,"dark":false,"breathe":true,"motion":true,"serif":true,"offline":false}""")
+        for (strip in listOf(false, true)) {
+            val bytes = legacy("preferences", raw.put("strip", strip).toString().encodeToByteArray())
+            file.writeBytes(bytes)
+            val prefs = notebook().preferences()
+            assertEquals(Preferences(endpoint = "https://example.org/", model = "m", apiKey = "old-key", strip = strip), prefs)
+            assertEquals(if (strip) 1 else 0, prefs.toolRows)
+            assertTrue(prefs.pairs && prefs.erasePairs && prefs.exitQuotes && prefs.shortcuts && prefs.count)
+            assertEquals(1, prefs.indent)
+            assertFalse(prefs.automatic || prefs.useMemory || prefs.learning || prefs.markAi)
+            assertArrayEquals(bytes, file.readBytes())
+            notebook().setPreferences(prefs)
+            assertEquals(prefs, notebook().preferences())
+        }
+        val bytes = legacy("preferences", raw.put("size", 12).toString().encodeToByteArray())
+        file.writeBytes(bytes)
+        val legacySize = notebook().preferences()
+        assertEquals(14f, legacySize.size, 0f)
+        assertEquals("old-key", legacySize.apiKey)
+        assertArrayEquals(bytes, file.readBytes())
+    }
+
+    @Test fun writingPreferencesRoundTripAndRejectInvalidRangesWithoutReplacingSettings() {
+        val value = Preferences(size = 30f, gap = 16, pairs = false, erasePairs = false, exitQuotes = false,
+            indent = 2, autoList = true, comma = 2, blankLine = true, tapEnd = true, rules = 2, ruleAlpha = 100,
+            ruleShift = -8, spaces = true, markAi = true, centered = true, smooth = true, elastic = true,
+            focus = 2, margin = 28, toolRows = 2, shortcuts = false, count = false, punctuation = false,
+            englishWords = true, copyGap = true, copyTrim = true, exportGap = true, exportTrim = true)
+        val book = notebook()
+        book.setPreferences(value)
+        assertEquals(value, notebook().preferences())
+        for (invalid in listOf(value.copy(size = 13f), value.copy(size = 31f), value.copy(indent = -1),
+                value.copy(comma = 3), value.copy(rules = -1), value.copy(ruleAlpha = 101), value.copy(ruleShift = -9),
+                value.copy(margin = 20), value.copy(focus = 3), value.copy(toolRows = 3))) {
+            assertThrows(IllegalArgumentException::class.java) { book.setPreferences(invalid) }
+        }
+        assertEquals(value, notebook().preferences())
+        val minimal = value.copy(size = 14f, ruleAlpha = 0, ruleShift = 8, margin = 16, toolRows = 0, strip = false)
+        book.setPreferences(minimal)
+        assertEquals(minimal, notebook().preferences())
+    }
+
     @Test fun preferencesRoundTripAndValidateBeforeReplacingSavedConsent() {
         val saved = Preferences(warm = true, gap = 8, strip = false, literalAt = true, mode = 0, pause = 15,
             automatic = true, learning = true, person = "同桌", description = "偏好短句", useMemory = true,
@@ -110,7 +208,8 @@ class NotebookTest {
         val metadata = JSONObject("""{"endpoint":"https://example.org/","model":"model","apiKey":"old-key",
             "size":20,"spacing":1.4,"dark":true,"breathe":false,"motion":false,"serif":false,"offline":true}""")
         val file = File(folder.root, "preferences")
-        for ((name, value) in mapOf("markdown" to "true", "literalHash" to 1, "toolbar" to false, "chatDelay" to "8")) {
+        for ((name, value) in mapOf("markdown" to "true", "literalHash" to 1, "toolbar" to false, "chatDelay" to "8",
+                "pairs" to 1, "toolRows" to "1", "ruleAlpha" to false, "englishWords" to "true", "exportTrim" to 0)) {
             val bytes = legacy("preferences", metadata.put(name, value).toString().encodeToByteArray())
             file.writeBytes(bytes)
             assertThrows(JSONException::class.java) { notebook().setPreferences(Preferences()) }

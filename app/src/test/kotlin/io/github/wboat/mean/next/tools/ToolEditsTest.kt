@@ -1,5 +1,6 @@
 package io.github.wboat.mean.next.tools
 
+import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.text.InkRange
 import io.github.wboat.mean.next.text.Manuscript
 import org.junit.Assert.*
@@ -112,7 +113,9 @@ class ToolEditsTest {
         val restored = Toolbox.decode(requireNotNull(t.encode()))
         assertEquals(t, restored)
         assertNull(restored.pins.first().command)
-        assertEquals(listOf("《》", "c:PASTE", "复制"), restored.strip(listOf("《》", "《》")).map { it.label })
+        val strip = restored.strip(listOf("《》", "《》"))
+        assertEquals(listOf("《》", "c:PASTE", "COPY"), strip.map { it.label })
+        assertEquals(R.string.tool_copy, strip.last().title)
         assertEquals(listOf(copy), restored.toggle(snippet).pins)
         val renamed = ToolKey.template("书签", "[", "]")
         val updated = restored.update(snippet, renamed)

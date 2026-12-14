@@ -30,7 +30,7 @@ internal class WakeContext {
     }
 
     /** A space, a fresh sheet or a word boundary in the middle of prose is not enough. */
-    fun canAsk(text: CharSequence, start: Int, end: Int): Boolean {
+    fun canAsk(text: CharSequence, start: Int, end: Int, markdown: Boolean = false, key: Char = '#'): Boolean {
         if (start !in 0..text.length || end !in 0..text.length) return false
         val from = minOf(start, end)
         val to = maxOf(start, end)
@@ -51,6 +51,7 @@ internal class WakeContext {
         }
         if (from == 0 || from < text.length && text[from] != '\n') return false
         val emptyLine = text[from - 1] == '\n'
+        if (markdown && key == '#' && emptyLine) return false
         val limit = if (emptyLine) from - 1 else from
         var line = limit
         while (line > 0 && text[line - 1] != '\n') line--
@@ -91,9 +92,7 @@ internal class WakeContext {
 
     private fun Char.isBoundary() = isWhitespace() || this in "，。！？；、"
 
-    /** Carry fenced blocks and unfinished dialogue across paragraphs. Inline markup is local. */
-    fun isProse(text: CharSequence, at: Int): Boolean {
-        if (at !in 0..text.length) return false
+    private fun seek(text: CharSequence, at: Int) {
         invalidate(at)
         for (i in lineStart until at) {
             if (text[i] == '\n') {
@@ -101,16 +100,44 @@ internal class WakeContext {
                 lineStart = i + 1
             }
         }
+    }
+
+    fun inFence(text: CharSequence, at: Int): Boolean {
+        seek(text, at)
+        return fenceWidth > 0
+    }
+
+    /** A dialogue can take a nested punctuation pair, but cannot start an AI request. */
+    fun canFormat(text: CharSequence, from: Int, to: Int): Boolean {
+        if (!isProse(text, from, formatting = true)) return false
+        if (from == to) return true
+        var left = from
+        while (left > 0 && !text[left - 1].isBoundary()) left--
+        var right = to
+        while (right < text.length && !text[right].isBoundary()) right++
+        for (i in left until right) {
+            if (text[i] in "`@\\" || text.regionMatches(i, "://", 0, 3) || text.regionMatches(i, "](", 0, 2) ||
+                text[i] == '.' && i > 0 && i + 1 < text.length && text[i - 1].isAsciiWord() && text[i + 1].isAsciiWord() ||
+                text[i] == '\n' && !isProse(text, i, formatting = true)
+            ) return false
+        }
+        return isProse(text, to, formatting = true)
+    }
+
+    /** Carry fenced blocks and unfinished dialogue across paragraphs. Inline markup is local. */
+    fun isProse(text: CharSequence, at: Int, formatting: Boolean = false): Boolean {
+        if (at !in 0..text.length) return false
+        seek(text, at)
         // Never cache the partial line. Typing can still turn its prefix into a fence.
         val savedWidth = fenceWidth
         val savedFence = fence
-        val prose = readLine(text, lineStart, at, StringBuilder(quotes))
+        val prose = readLine(text, lineStart, at, StringBuilder(quotes), formatting)
         fenceWidth = savedWidth
         fence = savedFence
         return prose
     }
 
-    private fun readLine(text: CharSequence, start: Int, end: Int, closing: StringBuilder): Boolean {
+    private fun readLine(text: CharSequence, start: Int, end: Int, closing: StringBuilder, formatting: Boolean = false): Boolean {
         var i = start
         while (i < end && text[i].isWhitespace()) i++
         val first = if (i < end) text[i] else ' '
@@ -128,7 +155,9 @@ internal class WakeContext {
                 return false
             }
         }
-        if (fenceWidth > 0 || first == '>' || first == '＞' || (start < end && text[start] == '\t')) return false
+        if (fenceWidth > 0 || !formatting && (first == '>' || first == '＞') || (start < end && text[start] == '\t')) return false
+        if (formatting && (text.regionMatches(start, "    ", 0, 4) || text.regionMatches(i, "//", 0, 2) ||
+                text.regionMatches(i, "/*", 0, 2) || text.getOrNull(end - 1) == '\\')) return false
 
         var ticks = 0
         var destination = 0
@@ -147,7 +176,11 @@ internal class WakeContext {
                     c == '(' && (destination > 0 || i > start && text[i - 1] == ']') -> destination++
                     c == ')' && destination > 0 -> destination--
                     destination > 0 -> Unit
-                    c.isWhitespace() || c in "，。！？；、" -> link = false
+                    formatting && c in "{}=" -> return false
+                    c.isWhitespace() || c in "，。！？；、" -> {
+                        if (formatting && link && i == end - 1 && c == '，') return false
+                        link = false
+                    }
                     c == '.' && i > start && i + 1 < end && text[i - 1].isAsciiWord() && text[i + 1].isAsciiWord() -> link = true
                     c == '@' || c == ':' && i + 2 < end && text[i + 1] == '/' && text[i + 2] == '/' ||
                         (c == 'w' || c == 'W') && i + 4 <= end && text.regionMatches(i, "www.", 0, 4, true) -> link = true
@@ -162,7 +195,7 @@ internal class WakeContext {
             }
             i++
         }
-        return ticks == 0 && destination == 0 && !link && closing.isEmpty()
+        return ticks == 0 && destination == 0 && !link && (formatting || closing.isEmpty())
     }
 
     private fun Char.isAsciiWord() = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'

@@ -3,18 +3,65 @@ package io.github.wboat.mean.next.tools
 import io.github.wboat.mean.next.text.InkRange
 import io.github.wboat.mean.next.text.Manuscript
 import io.github.wboat.mean.next.text.appendInk
+import java.time.LocalDateTime
+import java.time.format.DateTimeFormatter
 
 /** Native selection is directional. The two replacement bounds are always ordered. */
 internal data class ToolEdit(
     val from: Int, val to: Int, val text: String, val anchor: Int, val caret: Int,
     val ink: List<InkRange>? = null,
+    val stops: List<Int> = emptyList(),
 )
 
-internal fun Manuscript.insert(key: ToolKey): ToolEdit {
+internal const val SLOT = "\${_}"
+internal const val DATE_EXAMPLE = "\${yyyy-MM-dd HH:mm}"
+private val variable = Regex("""\$\{([^{}\r\n]{1,64})}""")
+
+internal data class Fragment(val text: String, val stops: List<Int>)
+
+/** Only expand authored template fragments. Never interpret the selected manuscript as a template. */
+internal fun expandFragment(source: String, now: LocalDateTime): Fragment {
+    val text = StringBuilder()
+    val stops = mutableListOf<Int>()
+    var from = 0
+    for (match in variable.findAll(source)) {
+        text.append(source, from, match.range.first)
+        val pattern = match.groupValues[1]
+        when {
+            match.value == SLOT -> stops.add(text.length)
+            pattern.any { it in "yuMdEHhms" } -> text.append(runCatching {
+                now.format(DateTimeFormatter.ofPattern(pattern))
+            }.getOrDefault(match.value))
+            else -> text.append(match.value)
+        }
+        from = match.range.last + 1
+    }
+    return Fragment(text.append(source, from, source.length).toString(), stops)
+}
+
+internal fun Manuscript.insert(key: ToolKey, now: LocalDateTime? = null): ToolEdit {
     val from = minOf(start, end)
     val to = maxOf(start, end)
+    if (key.template) {
+        val instant = now ?: LocalDateTime.now()
+        val left = expandFragment(key.left, instant)
+        val right = expandFragment(key.right, instant)
+        val middle = if (key.wrap) slice(from, to) else ""
+        val junction = from + left.text.length
+        val stops = buildList {
+            left.stops.forEach { add(from + it) }
+            add(junction)
+            right.stops.forEach { add(junction + middle.length + it) }
+        }.distinct()
+        val keepRange = key.wrap && stops.first() == junction
+        return ToolEdit(from, to, left.text + middle + right.text,
+            if (keepRange) start + left.text.length else stops.first(),
+            if (keepRange) end + left.text.length else stops.first(),
+            if (key.wrap) buildList { appendInk(ink, from, to, left.text.length) } else emptyList(),
+            stops.drop(1))
+    }
     val shift = key.left.length
-    if (key.right.isEmpty() && !key.template) return ToolEdit(from, to, key.left, from + shift, from + shift)
+    if (key.right.isEmpty()) return ToolEdit(from, to, key.left, from + shift, from + shift)
     return ToolEdit(from, to, key.left + slice(from, to) + key.right, start + shift, end + shift,
         buildList { appendInk(ink, from, to, shift) })
 }

@@ -66,6 +66,49 @@ class HistoryTest {
         assertEquals(listOf(saved, unsaved), copies)
     }
 
+    @Test fun identicalWordsWithDifferentFormatsDoNotMerge() {
+        val book = notebook()
+        val plain = Draft(id(), "# 标题", 0, 0, 1L, format = 0)
+        val markdown = plain.copy(format = 1)
+        book.protect(plain, "手动保存")
+        book.protect(markdown, "手动保存")
+        val restored = book.versions(plain.id).map { notebook().readVersion(plain.id, it.key) }
+        assertEquals(listOf(markdown, plain), restored)
+    }
+
+    @Test fun checkpointsKeepSmallUnsavedChangesAndCanRestoreEmptyPapersWithoutChangingTheDraft() {
+        val book = notebook()
+        val saved = Draft(id(), "正文".repeat(100), 3, 1, 12L, 1, -8, listOf(InkRange(1, 3)), format = 1)
+        book.save(saved)
+        val changed = saved.copy(text = saved.text + "。", updated = 13L)
+        val empty = Draft(saved.id, "", 0, 0, 14L, format = 0)
+        book.checkpoint(saved)
+        book.checkpoint(changed)
+        book.checkpoint(changed)
+        book.checkpoint(empty)
+        val reopened = notebook()
+        val history = reopened.versions(saved.id)
+        assertTrue(history.all { it.reason == "批量修改前" })
+        assertEquals(listOf(empty, changed, saved), history.map { reopened.readVersion(saved.id, it.key) })
+        assertEquals(saved, reopened.load(saved.id))
+    }
+
+    @Test fun damagedCheckpointIsNeverAcceptedAsAnExistingRecoveryPoint() {
+        val book = notebook()
+        val original = Draft(id(), "要整理的文字", 0, 0, 1L)
+        book.checkpoint(original)
+        val version = book.versions(original.id).single()
+        val file = snapshot(original.id, version.key)
+        val damaged = file.readBytes()
+        damaged[damaged.lastIndex] = (damaged.last().toInt() xor 1).toByte()
+        file.writeBytes(damaged)
+        book.checkpoint(original)
+        val replacement = book.versions(original.id).first()
+        assertTrue(replacement.key != version.key)
+        assertEquals(original, notebook().readVersion(original.id, replacement.key))
+        assertArrayEquals(damaged, file.readBytes())
+    }
+
     @Test fun aFailedProtectionCannotEmptyTheOnlyReadableCopy() {
         val book = notebook()
         val original = Draft(id(), "不能丢的原句", 1, 2, 1L)
@@ -73,6 +116,7 @@ class HistoryTest {
         val file = File(folder.root, "${original.id}.draft")
         val bytes = file.readBytes()
         folder.newFile("history") // Directory creation has to fail deterministically, even when running as root.
+        assertThrows(IOException::class.java) { book.checkpoint(original) }
         assertThrows(IOException::class.java) { book.save(Draft(original.id, "", 0, 0, 2L)) }
         assertArrayEquals(bytes, file.readBytes())
         assertEquals(original, notebook().load(original.id))

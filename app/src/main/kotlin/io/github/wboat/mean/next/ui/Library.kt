@@ -12,6 +12,8 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -20,12 +22,15 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -34,13 +39,21 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.store.Draft
 import io.github.wboat.mean.next.store.Head
+import io.github.wboat.mean.next.store.Preferences
 import io.github.wboat.mean.next.store.Version
 import io.github.wboat.mean.next.text.clippedInk
+import io.github.wboat.mean.next.text.WritingCounts
+import io.github.wboat.mean.next.text.writingCounts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
 import java.text.Collator
 import java.time.Instant
 import java.time.LocalDate
@@ -52,8 +65,24 @@ private val clock = DateTimeFormatter.ofPattern("HH:mm")
 private val stamp = DateTimeFormatter.ofPattern("yyyy年M月d日  HH:mm:ss")
 private val date = DateTimeFormatter.ofPattern("yyyy/M/d")
 
-private enum class DraftOrder(val label: String, val description: String) {
-    RECENT("最近", "最近更新在前"), OLDEST("最早", "最早更新在前"), TITLE("标题", "按标题排列"),
+private enum class DraftOrder(val description: Int) {
+    RECENT(R.string.library_recent), OLDEST(R.string.library_oldest), TITLE(R.string.library_by_title),
+}
+
+internal enum class DraftFilter(val label: Int) {
+    ALL(R.string.library_all), PRIVATE(R.string.library_private), CURRENT(R.string.library_current),
+}
+
+internal fun List<Head>.matchingDrafts(term: String, filter: DraftFilter, privateIds: Set<String>, current: String?): List<Head> {
+    if (term.isEmpty() && filter == DraftFilter.ALL) return this
+    return this.filter { head ->
+        val included = when (filter) {
+            DraftFilter.ALL -> true
+            DraftFilter.PRIVATE -> head.id in privateIds
+            DraftFilter.CURRENT -> head.id == current
+        }
+        included && (term.isEmpty() || head.title.contains(term, true) || head.preview.contains(term, true))
+    }
 }
 
 internal enum class SelectionMode { OFF, PICK, TXT, MARKDOWN }
@@ -110,28 +139,23 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
 @Composable internal fun Library(s: Studio, back: () -> Unit) {
     var query by remember { mutableStateOf("") }
     var order by rememberSaveable { mutableStateOf(DraftOrder.RECENT) }
+    var filter by rememberSaveable { mutableStateOf(DraftFilter.ALL) }
     val recent = rememberLazyListState()
     val id = s.historyId
     val depth = when { id == null -> 0; s.preview == null -> 1; else -> 2 }
     Column(Modifier.fillMaxSize().pageMotion(depth, depth)) {
         if (id == null) {
-            RecentDrafts(s, back, recent, order, { order = it }, query) {
+            RecentDrafts(s, back, recent, order, { order = it }, filter, { filter = it }, query) {
                 query = it.take(128).dropLastWhile { c -> c.isHighSurrogate() }
                 recent.requestScrollToItem(0)
             }
         } else key(id) {
             val history = rememberLazyListState()
-            var selected by rememberSaveable { mutableStateOf<String?>(null) }
             val preview = s.preview
             if (preview == null) {
-                History(s, id, history, back) { key ->
-                    if (!s.blocked) {
-                        selected = key
-                        s.viewVersion(key)
-                    }
-                }
-            } else {
-                VersionPreview(s, preview, s.versions.firstOrNull { it.key == selected }, back)
+                History(s, id, history, back, s::viewVersion)
+            } else key(s.previewKey) {
+                VersionPreview(s, preview, s.versions.firstOrNull { it.key == s.previewKey }, back)
             }
         }
     }
@@ -139,9 +163,10 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
 
 @Composable private fun ColumnScope.RecentDrafts(
     s: Studio, back: () -> Unit, state: LazyListState, order: DraftOrder, sort: (DraftOrder) -> Unit,
-    query: String, edit: (String) -> Unit,
+    filter: DraftFilter, chooseFilter: (DraftFilter) -> Unit, query: String, edit: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     fun finishSearch() {
@@ -176,8 +201,9 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
             }
         }
     }
-    val matches = remember(ordered, term) {
-        if (term.isEmpty()) ordered else ordered.filter { it.title.contains(term, true) || it.preview.contains(term, true) }
+    val filtered = term.isNotEmpty() || filter != DraftFilter.ALL
+    val matches = remember(ordered, term, filter, privateIds, current) {
+        ordered.matchingDrafts(term, filter, privateIds, current)
     }
     val matchIds = remember(matches) { matches.mapTo(linkedSetOf()) { it.id } }
     val groups = remember(matches, zone, order) {
@@ -195,14 +221,14 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
     fun receive(format: SelectionMode, uri: Uri?) {
         val request = selection
         if (!request.pending || request.mode != format) {
-            if (uri != null) s.message = "导出选择已失效，请重新选择。"
+            if (uri != null) s.message = context.getString(R.string.library_expired)
             return
         }
         selection = request.finishExport()
         if (uri == null) return
         val ids = request.exportIds(format, s.heads.mapTo(hashSetOf()) { it.id })
         if (ids == null || s.route != Route.LIBRARY || s.historyId != null || s.blocked) {
-            s.message = "文稿列表已变化，请重新选择后导出。"
+            s.message = context.getString(R.string.library_changed)
             return
         }
         s.exportBatch(ids, uri, format == SelectionMode.MARKDOWN)
@@ -213,90 +239,99 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically) {
         if (selection.active) {
-            IconAction(Mark.CLOSE, "取消多选", !s.blocked, ::cancelSelection)
-            Text("已选 ${selection.ids.size} 篇", Modifier.weight(1f).semantics { heading() }, fontSize = 18.sp,
+            IconAction(Mark.CLOSE, stringResource(R.string.library_exit_pick), enabled, ::cancelSelection)
+            Text(stringResource(R.string.library_count, selection.ids.size), Modifier.weight(1f).semantics { heading() }, fontSize = 18.sp,
                 fontWeight = FontWeight.SemiBold)
             val actionable = enabled && matchIds.isNotEmpty()
-            TextButton(enabled = actionable, onClick = {
+            IconAction(Mark.ALL, stringResource(if (filtered) R.string.library_pick_results else R.string.library_pick_all), actionable) {
                 finishSearch()
                 selection = selection.include(matchIds)
-            }) { Text(if (term.isEmpty()) "全选" else "全选结果") }
-            TextButton(enabled = actionable, onClick = {
+            }
+            IconAction(Mark.INVERT, stringResource(if (filtered) R.string.library_invert_results else R.string.library_invert), actionable) {
                 finishSearch()
                 selection = selection.invert(matchIds)
-            }, modifier = Modifier.semantics { contentDescription = "反选当前结果" }) { Text("反选") }
+            }
         } else {
-            IconAction(Mark.BACK, "返回正文", enabled, back)
-            Text("文稿", Modifier.weight(1f).semantics { heading() }, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
-            if (heads.isNotEmpty()) TextButton(enabled = enabled, onClick = {
+            IconAction(Mark.BACK, stringResource(R.string.library_return), enabled, back)
+            Text(stringResource(R.string.library_title), Modifier.weight(1f).semantics { heading() }, fontSize = 21.sp, fontWeight = FontWeight.SemiBold)
+            if (heads.isNotEmpty()) IconAction(Mark.SELECT, stringResource(R.string.library_pick), enabled) {
                 finishSearch()
                 selection = DraftSelection(SelectionMode.PICK)
-            }) { Text("多选", fontSize = 16.sp) }
-            IconAction(Mark.GEAR, "设置", enabled) {
+            }
+            IconAction(Mark.GEAR, stringResource(R.string.library_settings), enabled) {
                 finishSearch()
                 s.settings(false)
             }
-            IconAction(Mark.ADD, "新建文稿", enabled) {
+            IconAction(Mark.ADD, stringResource(R.string.library_new), enabled) {
                 finishSearch()
                 s.open(null)
             }
         }
     }
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 4.dp, bottom = 4.dp),
+    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Field(query, "搜索标题或摘要", Modifier.weight(1f), onEdit = edit)
-        if (query.isNotEmpty()) IconAction(Mark.CLOSE, "清空搜索") { edit("") }
-        if (heads.size > 1) Box {
-            var sorting by remember { mutableStateOf(false) }
-            TextButton(enabled = enabled, modifier = Modifier.semantics { contentDescription = "排序，${order.description}" },
-                onClick = { finishSearch(); sorting = true }) {
-                Text(order.label)
-                Glyph(Mark.ARROW, LocalContentColor.current, Modifier.size(16.dp).rotate(90f))
+        val requester = remember { FocusRequester() }
+        val hint = stringResource(R.string.library_search)
+        if (query.isEmpty()) IconAction(Mark.SEARCH, stringResource(R.string.library_focus_search), enabled) {
+            requester.requestFocus()
+            keyboard?.show()
+        } else IconAction(Mark.CLOSE, stringResource(R.string.library_clear), enabled) { edit("") }
+        Field(query, hint, Modifier.weight(1f).focusRequester(requester), enabled = enabled, onEdit = edit)
+        if (heads.size > 1) {
+            LibraryMenu(Mark.SORT, "library-sort", stringResource(R.string.library_sort, stringResource(order.description)),
+                enabled, DraftOrder.entries, order, { it.description }, ::finishSearch) {
+                sort(it)
+                state.requestScrollToItem(0)
             }
-            DropdownMenu(expanded = sorting, onDismissRequest = { sorting = false }) {
-                DraftOrder.entries.forEach { choice ->
-                    DropdownMenuItem(text = { Text(choice.description) }, modifier = Modifier.semantics { selected = order == choice },
-                        leadingIcon = { RadioButton(selected = order == choice, onClick = null) }, onClick = {
-                            sorting = false
-                            sort(choice)
-                            state.requestScrollToItem(0)
-                        })
-                }
+        }
+        if (heads.isNotEmpty()) {
+            LibraryMenu(Mark.FILTER, "library-filter", stringResource(R.string.library_filter, stringResource(filter.label)),
+                enabled, DraftFilter.entries, filter, { it.label }, ::finishSearch) {
+                chooseFilter(it)
+                state.requestScrollToItem(0)
             }
         }
     }
     LazyColumn(Modifier.fillMaxWidth().weight(1f), state = state, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
         if (damaged > 0) item(key = "damage", contentType = "message") {
-            Text("有 $damaged 篇文稿暂时不可读，原文件已保留。", color = colors.error,
+            Text(stringResource(R.string.library_damaged, damaged), color = colors.error,
                 fontSize = 14.sp, modifier = Modifier.padding(vertical = 8.dp))
         }
         if (matches.isEmpty()) item(key = "empty", contentType = "message") {
             Text(when {
-                term.isNotEmpty() -> "没有找到匹配的文稿，换个词试试。"
-                damaged > 0 -> "暂时没有可读的文稿。"
-                else -> "从第一句话开始。写过的文稿会自动出现在这里。"
+                filtered -> stringResource(R.string.library_no_match)
+                damaged > 0 -> stringResource(R.string.library_unreadable)
+                else -> stringResource(R.string.library_empty)
             }, Modifier.padding(vertical = 20.dp), color = colors.onSurfaceVariant)
+            if (filtered) TextButton(enabled = enabled, onClick = {
+                chooseFilter(DraftFilter.ALL)
+                edit("")
+            }) { Text(stringResource(R.string.library_reset)) }
         }
         groups.forEach { (day, drafts) ->
             item(key = day?.toEpochDay() ?: "titles", contentType = "day") {
                 val label = when (day) {
-                    null -> "按标题排列"
-                    today -> "今天"
-                    today.minusDays(1) -> "昨天"
-                    else -> (if (day.year == today.year) "" else "${day.year}年") + "${day.monthValue}月${day.dayOfMonth}日"
+                    null -> stringResource(R.string.library_by_title)
+                    today -> stringResource(R.string.library_today)
+                    today.minusDays(1) -> stringResource(R.string.library_yesterday)
+                    else -> if (day.year == today.year) stringResource(R.string.library_month_day, day.monthValue, day.dayOfMonth)
+                        else stringResource(R.string.library_full_date, day.year, day.monthValue, day.dayOfMonth)
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 3.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text(label, Modifier.weight(1f).semantics { heading() }, fontSize = 14.sp,
                         fontWeight = FontWeight.Medium, color = colors.onSurfaceVariant)
-                    if (day == groups.keys.first()) Text(if (term.isEmpty()) "共 ${matches.size} 篇" else "找到 ${matches.size} 篇",
-                        fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    if (day == groups.keys.first()) {
+                        val count = if (filter != DraftFilter.ALL) stringResource(R.string.library_filtered, stringResource(filter.label), matches.size)
+                            else stringResource(if (filtered) R.string.library_found else R.string.library_total, matches.size)
+                        Text(count, fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
                 }
             }
             items(drafts, key = { it.id }, contentType = { "draft" }) { head ->
                 val instant = Instant.ofEpochMilli(head.updated).atZone(zone)
                 DraftRow(head, clock.format(instant), if (day == null) date.format(instant) else null, numbers[head.id],
-                    head.id == current, head.id in privateIds, enabled, term, selection.active, head.id in selection.ids,
+                    head.id == current, head.id in privateIds, enabled, term, selection.active, { head.id in selection.ids },
                     onToggle = {
                         finishSearch()
                         selection = selection.invert(setOf(head.id))
@@ -318,18 +353,40 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
         }, onExport = { format ->
             val request = selection.beginExport(format, ordered.map { it.id })
             if (request == null) {
-                s.message = "文稿列表已变化，请重新选择后导出。"
+                s.message = context.getString(R.string.library_changed)
             } else if (!s.blocked) {
                 val before = selection
                 selection = request
                 try {
-                    if (format == SelectionMode.MARKDOWN) markdown.launch("文稿合集.md") else txt.launch("文稿合集.txt")
+                    val name = context.getString(R.string.library_collection)
+                    if (format == SelectionMode.MARKDOWN) markdown.launch("$name.md") else txt.launch("$name.txt")
                 } catch (_: RuntimeException) {
                     selection = before
-                    s.message = "无法打开文件选择器，请稍后重试。"
+                    s.message = context.getString(R.string.library_no_picker)
                 }
             }
         })
+    }
+}
+
+@Composable private fun <T> LibraryMenu(
+    mark: Mark, tag: String, description: String, enabled: Boolean, choices: List<T>, value: T,
+    label: (T) -> Int, finishSearch: () -> Unit, pick: (T) -> Unit,
+) {
+    var open by remember { mutableStateOf(false) }
+    Box(Modifier.testTag(tag)) {
+        IconAction(mark, description, enabled, selected = value != choices.first()) {
+            finishSearch()
+            open = true
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            choices.forEach { choice ->
+                DropdownMenuItem(text = { Text(stringResource(label(choice))) },
+                    modifier = Modifier.semantics { selected = value == choice },
+                    leadingIcon = { RadioButton(selected = value == choice, onClick = null) },
+                    onClick = { open = false; pick(choice) })
+            }
+        }
     }
 }
 
@@ -341,52 +398,63 @@ private enum class BatchAction { EXPORT, PRIVATE }
 ) {
     val colors = MaterialTheme.colorScheme
     var dialog by remember { mutableStateOf<BatchAction?>(null) }
-    val hidden = if (outside > 0) "其中 $outside 篇不在当前搜索结果中。" else ""
+    val hidden = if (outside > 0) stringResource(R.string.library_hidden, outside) else ""
     HorizontalDivider(color = colors.outlineVariant)
     if (hidden.isNotEmpty()) Text(hidden, Modifier.padding(start = 20.dp, top = 6.dp), fontSize = 13.sp,
         lineHeight = 18.sp, color = colors.onSurfaceVariant)
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        TextButton(modifier = Modifier.weight(1f), enabled = enabled && alreadyPrivate < count, onClick = {
+        val padding = PaddingValues(horizontal = 6.dp, vertical = 10.dp)
+        TextButton(modifier = Modifier.weight(1f), contentPadding = padding, enabled = enabled && alreadyPrivate < count, onClick = {
             finishSearch()
             dialog = BatchAction.PRIVATE
-        }) { Text(if (alreadyPrivate == count) "均为私密" else "设为私密") }
-        Button(modifier = Modifier.weight(1f), enabled = enabled, onClick = {
+        }) {
+            Glyph(Mark.LOCK, LocalContentColor.current, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(if (alreadyPrivate == count) R.string.library_all_private else R.string.library_make_private))
+        }
+        Button(modifier = Modifier.weight(1f), contentPadding = padding, enabled = enabled, onClick = {
             finishSearch()
             dialog = BatchAction.EXPORT
-        }) { Text(if (count == 1) "导出" else "合并导出") }
+        }) {
+            Glyph(if (count == 1) Mark.EXPORT else Mark.MERGE, LocalContentColor.current, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text(stringResource(if (count == 1) R.string.library_export else R.string.library_merge))
+        }
     }
     when (dialog) {
         BatchAction.PRIVATE -> AlertDialog(onDismissRequest = { dialog = null },
-            title = { Text("将所选 $count 篇设为私密？") },
-            text = { Text("${hidden}私密文稿会关闭主动建议。已设为私密的文稿保持原状。") },
-            confirmButton = { TextButton(enabled = enabled, onClick = { dialog = null; onPrivate() }) { Text("设为私密") } },
-            dismissButton = { TextButton(onClick = { dialog = null }) { Text("取消") } })
+            title = { Text(stringResource(R.string.library_private_title, count)) },
+            text = { Text(hidden + stringResource(R.string.library_private_note), Modifier.verticalScroll(rememberScrollState())) },
+            confirmButton = { TextButton(enabled = enabled, onClick = { dialog = null; onPrivate() }) { Text(stringResource(R.string.library_make_private)) } },
+            dismissButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.library_cancel)) } })
         BatchAction.EXPORT -> AlertDialog(onDismissRequest = { dialog = null },
-            title = { Text("导出所选 $count 篇") },
+            title = { Text(stringResource(R.string.library_export_title, count)) },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState())) {
-                    val privacy = if (alreadyPrivate > 0) "含 $alreadyPrivate 篇私密文稿。" else ""
-                    Text("$hidden${privacy}按当前排序保存为一个未加密文件。")
-                    LineRow("纯文本 (.txt)") { dialog = null; onExport(SelectionMode.TXT) }
-                    LineRow("Markdown (.md)") { dialog = null; onExport(SelectionMode.MARKDOWN) }
+                    val privacy = if (alreadyPrivate > 0) stringResource(R.string.library_export_private, alreadyPrivate) else ""
+                    Text(hidden + privacy + stringResource(R.string.library_export_note))
+                    LineRow(stringResource(R.string.library_txt)) { dialog = null; onExport(SelectionMode.TXT) }
+                    LineRow(stringResource(R.string.library_md)) { dialog = null; onExport(SelectionMode.MARKDOWN) }
                 }
-            }, confirmButton = { TextButton(onClick = { dialog = null }) { Text("取消") } })
+            }, confirmButton = { TextButton(onClick = { dialog = null }) { Text(stringResource(R.string.library_cancel)) } })
         null -> Unit
     }
 }
 
 @Composable private fun DraftRow(
     head: Head, time: String, day: String?, number: Int?, current: Boolean, privateDraft: Boolean,
-    enabled: Boolean, term: String, selecting: Boolean, checked: Boolean,
+    enabled: Boolean, term: String, selecting: Boolean, isChecked: () -> Boolean,
     onToggle: () -> Unit, onOpen: () -> Unit, onHistory: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val suffix = number?.let { "同名 $it" }
-    val detail = listOfNotNull(day, suffix, "当前".takeIf { current }, "私密".takeIf { privateDraft }).joinToString("　")
+    val checked = selecting && isChecked()
+    val suffix = number?.let { stringResource(R.string.library_duplicate, it) }
+    val detail = listOfNotNull(day, suffix, if (current) stringResource(R.string.library_current) else null,
+        if (privateDraft) stringResource(R.string.library_private) else null).joinToString("　")
     val action = if (selecting) Modifier.toggleable(checked, enabled, Role.Checkbox) { onToggle() }
-        else Modifier.combinedClickable(enabled = enabled, role = Role.Button, onClickLabel = "打开文稿",
-            onLongClickLabel = "多选文稿", onLongClick = onToggle, onClick = onOpen)
+        else Modifier.combinedClickable(enabled = enabled, role = Role.Button, onClickLabel = stringResource(R.string.library_open),
+            onLongClickLabel = stringResource(R.string.library_long_pick), onLongClick = onToggle, onClick = onOpen)
     Row(Modifier.fillMaxWidth().then(action)) {
         Column(Modifier.weight(1f).padding(end = 8.dp, top = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(excerpt(head.title, term, colors.primary), fontWeight = FontWeight.SemiBold, fontSize = 17.sp,
@@ -404,11 +472,7 @@ private enum class BatchAction { EXPORT, PRIVATE }
                     Checkbox(checked, onCheckedChange = null, enabled = enabled)
                 }
             } else {
-                TextButton(onClick = onHistory, enabled = enabled, modifier = Modifier.semantics {
-                    contentDescription = "查看《${head.title}》${suffix.orEmpty()}的历史版本"
-                }, contentPadding = PaddingValues(0.dp), colors = ButtonDefaults.textButtonColors(contentColor = colors.onSurfaceVariant)) {
-                    Text("历史", fontSize = 14.sp)
-                }
+                IconAction(Mark.HISTORY, stringResource(R.string.library_history_label, head.title, suffix.orEmpty()), enabled, onHistory)
             }
         }
     }
@@ -433,21 +497,32 @@ private fun excerpt(value: String, term: String, highlight: Color) = buildAnnota
     val enabled = !s.blocked
     val zone = ZoneId.systemDefault()
     val name = remember(s.heads, id) { s.heads.firstOrNull { it.id == id }?.title }
-    val versions = remember(s.versions) { s.versions.sortedByDescending { it.time } }
-    PageBar("历史版本", back, "保存此刻", enabled, s::checkpoint)
+    val latest = s.latestNonBlankKey
+    val snapshots = s.versions
+    val versions = remember(snapshots, latest) {
+        snapshots.sortedWith(compareByDescending<Version> { it.key == latest }.thenByDescending { it.time })
+    }
+    val unreadable = s.historyCurrent == null
+    PageBar(stringResource(R.string.library_history), back, stringResource(R.string.library_checkpoint),
+        enabled && !unreadable, s::checkpoint)
     LazyColumn(Modifier.fillMaxSize(), state = state, contentPadding = PaddingValues(horizontal = 22.dp, vertical = 8.dp)) {
-        if (name != null) item(key = "name", contentType = "title") {
+        if (latest != null || unreadable) item(key = "notice", contentType = "message") {
+            Text(stringResource(if (unreadable) R.string.library_missing_current else R.string.library_blank_prompt),
+                color = colors.onSurfaceVariant, fontSize = 15.sp, lineHeight = 23.sp)
+        } else if (name != null) item(key = "name", contentType = "title") {
             Text(name, Modifier.padding(bottom = 12.dp), fontSize = 18.sp, fontWeight = FontWeight.Medium,
                 lineHeight = 26.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
         if (versions.isEmpty()) item(key = "empty", contentType = "message") {
-            Text(if (enabled) "这篇文稿还没有历史版本。" else "正在读取历史版本…", color = colors.onSurfaceVariant)
+            Text(stringResource(if (enabled) R.string.library_history_empty else R.string.library_history_loading), color = colors.onSurfaceVariant)
         }
         items(versions, key = { "version:${it.key}" }, contentType = { "version" }) { version ->
-            Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClickLabel = "预览这个版本") {
+            Row(Modifier.fillMaxWidth().clickable(enabled, role = Role.Button, onClickLabel = stringResource(R.string.library_open_version)) {
                 view(version.key)
             }.padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f).padding(end = 12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (version.key == latest) Text(stringResource(R.string.library_recent_nonblank),
+                        Modifier.testTag("history-recent"), color = colors.primary, fontWeight = FontWeight.SemiBold)
                     Text(stamp.format(Instant.ofEpochMilli(version.time).atZone(zone)), fontSize = 15.sp,
                         fontWeight = FontWeight.Medium, lineHeight = 22.sp)
                     if (version.reason.isNotBlank()) Text(version.reason, color = colors.onSurfaceVariant, fontSize = 14.sp)
@@ -461,63 +536,141 @@ private fun excerpt(value: String, term: String, highlight: Color) = buildAnnota
     }
 }
 
+private enum class PreviewTab(val label: Int, val tag: String) {
+    DIFF(R.string.library_diff, "history-diff"), VERSION(R.string.library_version, "history-version"),
+    CURRENT(R.string.library_now, "history-current"),
+}
+
+private class PreviewBody(val counts: WritingCounts, val sections: List<IntRange>)
+private class PreviewData(val version: PreviewBody, val current: PreviewBody?, val diff: HistoryDiff?)
+
 @Composable private fun VersionPreview(s: Studio, draft: Draft, version: Version?, back: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val prefs = s.prefs
-    var confirm by remember(draft) { mutableStateOf(false) }
-    val time = stamp.format(Instant.ofEpochMilli(version?.time ?: draft.updated).atZone(ZoneId.systemDefault()))
-    val sections = remember(draft.text) { previewSections(draft.text) }
-    PageBar("只读预览", back, "恢复", !s.blocked) { confirm = true }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)) {
-        item(key = "info", contentType = "info") {
-            Text(time, color = colors.onSurfaceVariant, fontSize = 14.sp)
-            if (draft.ink.isNotEmpty()) Text("下划线标出 AI 写入的文字。", Modifier.padding(top = 4.dp),
-                color = colors.primary, fontSize = 14.sp, lineHeight = 21.sp)
-            Text("恢复会新建私密副本，原稿保持不变。", Modifier.padding(top = 4.dp),
-                color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 21.sp)
-            HorizontalDivider(Modifier.padding(vertical = 18.dp), color = colors.outlineVariant)
+    val current = s.historyCurrent?.takeIf { it.id == draft.id }
+    val zone = ZoneId.systemDefault()
+    val time = stamp.format(Instant.ofEpochMilli(version?.time ?: draft.updated).atZone(zone))
+    val now = current?.let { stamp.format(Instant.ofEpochMilli(it.updated).atZone(zone)) }
+    var confirm by remember { mutableStateOf(false) }
+    var tab by rememberSaveable { mutableStateOf(if (current == null) PreviewTab.VERSION else PreviewTab.DIFF) }
+    val data by produceState<PreviewData?>(null, draft, current, prefs.punctuation, prefs.englishWords) {
+        value = withContext(Dispatchers.Default) {
+            fun body(d: Draft): PreviewBody {
+                ensureActive()
+                val counts = writingCounts(d.text, d.ink, prefs.punctuation, prefs.englishWords)
+                ensureActive()
+                return PreviewBody(counts, previewSections(d.text))
+            }
+            val saved = body(draft)
+            val live = current?.let(::body)
+            ensureActive()
+            PreviewData(saved, live, current?.let { compareHistory(draft, it) })
         }
-        if (sections.isEmpty()) item(key = "empty", contentType = "message") {
-            Text("这个版本没有正文。", color = colors.onSurfaceVariant)
+    }
+    PageBar(stringResource(R.string.library_preview), back, stringResource(R.string.library_recover),
+        !s.blocked && tab != PreviewTab.CURRENT) { confirm = true }
+    if (current != null) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).selectableGroup()) {
+        PreviewTab.entries.forEach { choice ->
+            val active = choice == tab
+            Text(stringResource(choice.label), Modifier.weight(1f).testTag(choice.tag)
+                .selectable(active, role = Role.Tab) { tab = choice }.heightIn(min = 48.dp).padding(vertical = 12.dp),
+                textAlign = TextAlign.Center, fontSize = 16.sp, lineHeight = 24.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (active) colors.primary else colors.onSurfaceVariant)
         }
-        items(sections, key = { it.first }, contentType = { "text" }) { range ->
-            val content = remember(draft, range, colors.primary) { previewText(draft, range, colors.primary) }
-            Text(content, fontSize = prefs.size.sp, lineHeight = (prefs.spacing * prefs.size).sp,
-                fontFamily = if (prefs.serif) FontFamily.Serif else FontFamily.SansSerif)
+    }
+    HorizontalDivider(color = colors.outlineVariant)
+    val review = data
+    if (review == null) Text(stringResource(R.string.library_comparing), Modifier.padding(22.dp), color = colors.onSurfaceVariant)
+    else key(tab) {
+        val diff = review.diff.takeIf { tab == PreviewTab.DIFF }
+        val showingCurrent = tab == PreviewTab.CURRENT && current != null
+        val source = if (showingCurrent) requireNotNull(current) else draft
+        val sections = if (showingCurrent) review.current?.sections.orEmpty() else review.version.sections
+        val ink = colors.primary
+        LazyColumn(Modifier.fillMaxSize().testTag("history-ready"), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)) {
+            item(key = "info", contentType = "info") {
+                if (!showingCurrent) VersionInfo(R.string.library_version, time, review.version.counts)
+                if ((showingCurrent || diff != null) && now != null && review.current != null) {
+                    VersionInfo(R.string.library_now, now, review.current.counts)
+                }
+                if (current == null) Text(stringResource(R.string.library_missing_current), color = colors.onSurfaceVariant)
+                if (!showingCurrent) Text(stringResource(R.string.library_copy_note),
+                    color = colors.onSurfaceVariant, fontSize = 14.sp, lineHeight = 21.sp)
+                if (source.ink.isNotEmpty() || (diff != null && !current?.ink.isNullOrEmpty())) {
+                    Text(stringResource(if (prefs.markAi) R.string.library_ai_hint else R.string.library_ai_color),
+                        color = colors.primary, fontSize = 14.sp, lineHeight = 21.sp)
+                }
+                HorizontalDivider(Modifier.padding(vertical = 14.dp), color = colors.outlineVariant)
+            }
+            if (diff != null && current != null) {
+                item(key = "summary", contentType = "summary") {
+                    val summary = when {
+                        diff.sameText && diff.sameInk -> stringResource(R.string.library_same)
+                        diff.sameText -> stringResource(R.string.library_ink_changed)
+                        diff.added + diff.removed == 0 -> stringResource(R.string.library_spacing_changed)
+                        else -> stringResource(R.string.library_changes, diff.added, diff.removed)
+                    }
+                    Text(summary, Modifier.testTag("history-summary").semantics { heading() }, fontWeight = FontWeight.Medium)
+                    if (diff.grouped) Text(stringResource(R.string.library_grouped), fontSize = 14.sp, color = colors.onSurfaceVariant)
+                    if (diff.changes.size < diff.added + diff.removed) Text(stringResource(R.string.library_limited, diff.changes.size),
+                        fontSize = 14.sp, color = colors.onSurfaceVariant)
+                }
+                if (diff.inkExcerpt != null) item(key = "ink", contentType = "ink") {
+                    SectionTitle(stringResource(R.string.library_version))
+                    PreviewText(draft, diff.inkExcerpt, ink, prefs, draft.text.indices)
+                    SectionTitle(stringResource(R.string.library_now))
+                    PreviewText(current, diff.inkExcerpt, ink, prefs, current.text.indices)
+                }
+                items(diff.changes, key = { if (it.added) it.number else -it.number }, contentType = { "change" }) { change ->
+                    val label = if (change.added) R.string.library_added else R.string.library_removed
+                    Text(stringResource(label, change.number), Modifier.padding(top = 18.dp, bottom = 4.dp),
+                        color = if (change.added) colors.primary else colors.error, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    PreviewText(if (change.added) current else draft, change.excerpt, ink, prefs, change.range)
+                }
+            } else {
+                if (sections.isEmpty()) item(key = "empty", contentType = "message") {
+                    Text(stringResource(R.string.library_blank), color = colors.onSurfaceVariant)
+                }
+                items(sections, key = { it.first }, contentType = { "text" }) { range ->
+                    PreviewText(source, range, ink, prefs)
+                }
+            }
         }
     }
     if (confirm) AlertDialog(onDismissRequest = { confirm = false },
-        title = { Text("恢复为新稿？") },
-        text = { Text("将用 $time 的版本新建私密副本，原稿不会被覆盖。") },
+        title = { Text(stringResource(R.string.library_copy_title)) },
+        text = { Text(stringResource(R.string.library_copy_body, time), Modifier.verticalScroll(rememberScrollState())) },
         confirmButton = {
-            TextButton(enabled = !s.blocked, onClick = {
+            TextButton(modifier = Modifier.testTag("history-confirm"), enabled = !s.blocked, onClick = {
                 confirm = false
                 if (s.preview === draft) s.recover()
-            }) { Text("恢复为新稿") }
+            }) { Text(stringResource(R.string.library_recover)) }
         },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("取消") } })
+        dismissButton = { TextButton(onClick = { confirm = false }) { Text(stringResource(R.string.library_cancel)) } })
 }
 
-internal fun previewText(draft: Draft, range: IntRange, inkColor: Color) = buildAnnotatedString {
-    append(draft.text, range.first, range.last + 1)
-    val style = SpanStyle(color = inkColor, textDecoration = TextDecoration.Underline)
-    draft.ink.clippedInk(range.first, range.last + 1).forEach { addStyle(style, it.start, it.end) }
+@Composable private fun VersionInfo(label: Int, time: String, counts: WritingCounts) {
+    Text(stringResource(R.string.library_info, stringResource(label), time), fontWeight = FontWeight.Medium,
+        fontSize = 15.sp, lineHeight = 22.sp)
+    Text(stringResource(R.string.library_stats, counts.total, counts.ai), Modifier.padding(bottom = 10.dp),
+        color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 14.sp, lineHeight = 21.sp)
 }
 
-// Bound text layout even for a book pasted as one paragraph. Prefer existing line breaks.
-private fun previewSections(text: String): List<IntRange> = buildList {
-    var start = 0
-    while (start < text.length) {
-        var end = start
-        var lines = 0
-        while (end < text.length && end - start < 1536) {
-            if (text[end] == '\n' && (++lines == 64 || end - start >= 1024)) break
-            end++
+@Composable private fun PreviewText(draft: Draft, range: IntRange, ink: Color, prefs: Preferences, whole: IntRange = range) {
+    val content = remember(draft, range, ink, whole, prefs.markAi) {
+        buildAnnotatedString {
+            if (range.first > whole.first) append('…')
+            append(previewText(draft, range, ink, prefs.markAi))
+            if (range.last < whole.last) append('…')
         }
-        if (end < text.length && text[end].isLowSurrogate()) end--
-        val lineBreak = end < text.length && text[end] == '\n'
-        val stripCR = lineBreak && text[end - 1] == '\r'
-        add(start until (if (stripCR) end - 1 else end))
-        start = if (lineBreak) end + 1 else end
     }
+    Text(content, fontSize = prefs.size.sp, lineHeight = (prefs.spacing * prefs.size).sp,
+        fontFamily = if (prefs.serif) FontFamily.Serif else FontFamily.SansSerif)
+}
+
+internal fun previewText(draft: Draft, range: IntRange, inkColor: Color, underline: Boolean = true) = buildAnnotatedString {
+    append(draft.text, range.first, range.last + 1)
+    val style = SpanStyle(color = inkColor, textDecoration = if (underline) TextDecoration.Underline else null)
+    draft.ink.clippedInk(range.first, range.last + 1).forEach { addStyle(style, it.start, it.end) }
 }

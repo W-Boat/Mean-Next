@@ -47,6 +47,8 @@ internal class ParagraphGaps {
 
     private var pixels = 0
     private var active = false
+    private var breaks = -1
+    private var removed = 0
 
     fun configure(text: Editable, value: Int) {
         if (pixels == value) return
@@ -56,26 +58,45 @@ internal class ParagraphGaps {
 
     fun reset(text: Editable) {
         if (active) clear(text)
-        if (pixels == 0 || text.length > MAX_LENGTH || text.count { it == '\n' } > MAX_BREAKS) return
-        active = true
+        breaks = -1
+        removed = 0
         update(text, 0, text.length)
     }
 
+    fun before(text: CharSequence, at: Int, count: Int) {
+        removed = if (breaks >= 0) countBreaks(text, at, count) else 0
+    }
+
+    private fun countBreaks(text: CharSequence, at: Int, count: Int): Int {
+        var n = 0
+        for (i in at until at + count) if (text[i] == '\n') n++
+        return n
+    }
+
     fun update(text: Editable, at: Int, count: Int) {
-        if (!active) return
-        if (text.length > MAX_LENGTH) return clear(text)
+        if (pixels == 0 || text.length > MAX_LENGTH) {
+            breaks = -1
+            if (active) clear(text)
+            return
+        }
+        // Track even empty and trailing lines, which don't have their own Gap span.
+        breaks = if (breaks < 0) countBreaks(text, 0, text.length)
+            else breaks - removed + countBreaks(text, at, count)
+        removed = 0
+        if (breaks > MAX_BREAKS) {
+            if (active) clear(text)
+            return
+        }
         // A previously trailing newline can become an interior one and vice versa.
-        val from = maxOf(0, at - 1)
-        val limit = minOf(text.length, at + count + 1)
+        val from = if (active) maxOf(0, at - 1) else 0
+        val limit = if (active) minOf(text.length, at + count + 1) else text.length
+        active = true
         for (span in text.getSpans(from, limit, Gap::class.java)) {
             val i = text.getSpanStart(span)
             if (text.getSpanEnd(span) != i + 1 || !isBreak(text, i)) text.removeSpan(span)
         }
-        var remaining = -1
         for (i in from until limit) {
             if (!isBreak(text, i) || text.getSpans(i, i + 1, Gap::class.java).isNotEmpty()) continue
-            if (remaining < 0) remaining = MAX_BREAKS - text.getSpans(0, text.length, Gap::class.java).size
-            if (remaining-- <= 0) return clear(text)
             text.setSpan(Gap(pixels), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         }
     }

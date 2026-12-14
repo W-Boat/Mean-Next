@@ -9,6 +9,7 @@ import android.icu.text.BreakIterator
 import android.os.SystemClock
 import android.text.InputType
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.KeyEvent
 import android.view.WindowInsets
 import android.view.inputmethod.*
@@ -18,6 +19,7 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -31,12 +33,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -75,7 +82,9 @@ import kotlin.math.roundToInt
         alpha = 1f - exit.value
     }) {
         val short = maxHeight < 154.dp
-        val pinStop = q.running && maxHeight >= 100.dp
+        val density = LocalDensity.current
+        val split = maxWidth < 340.dp || density.fontScale >= 1.25f || p.size * density.fontScale >= 23f
+        val pinStop = q.running && maxHeight >= 100.dp && !(q.continuous && maxWidth < 188.dp * density.fontScale)
         val scroll = rememberScrollState()
         var historyHeight by remember { mutableIntStateOf(0) }
         // Keep the previous line in sight without following every arriving token or stealing a manual scroll.
@@ -97,10 +106,10 @@ import kotlin.math.roundToInt
                                     s.pauseChat(q)
                                     action()
                                 }
-                                val saveLabel = if (index == 0 && q.originalRewrite) "替换原句" else "保留这段为正文"
-                                AnswerLine(text, body, motion, "继续这一段", saveLabel, "丢弃这段",
-                                    modifier = Modifier.testTag("thread-answer-$index"),
-                                    enabled = !q.running && !s.blocked,
+                                val saveLabel = stringResource(if (index == 0 && q.originalRewrite) R.string.inline_replace else R.string.inline_write)
+                                AnswerLine(text, body, motion, stringResource(R.string.inline_resume), saveLabel, stringResource(R.string.inline_discard),
+                                    tag = "thread-answer-$index",
+                                    enabled = !closing && !q.running && !s.blocked,
                                     follow = { act { s.resumeTurn(q, index) } },
                                     save = { act { onSaveTurn(index) } }, discard = { act { s.discardTurn(q, index) } })
                             }
@@ -109,7 +118,7 @@ import kotlin.math.roundToInt
                 }
                 Box(Modifier.fillMaxWidth()) {
                     when {
-                        q.stale -> InlineAction("正文已改变，关闭建议") { close(false) }
+                        q.stale -> InlineAction(stringResource(R.string.inline_stale), enabled = !closing && !s.blocked) { close(false) }
                         q.running -> Column {
                             if (!pinStop) StopLine(s, q, motion) { close(false) }
                             StreamingAnswer(q, body, motion)
@@ -117,17 +126,21 @@ import kotlin.math.roundToInt
                         q.complete -> Replies(s, q, body, motion, closing, onAdopt, ::close)
                         q.auto && !s.expanded -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             PartnerPen(motion && p.breathe)
-                            Text(q.error.ifBlank { q.hint.ifBlank { "问伙伴" } }, style = body,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f).heightIn(min = 48.dp)
-                                    .inkSwipes(q, motion, { s.detail(q) }, { close(true) })
-                                    .clickable(role = Role.Button,
-                                        onClickLabel = "核对原句与提问", onClick = { s.detail(q) })
-                                    .padding(start = 10.dp, top = 6.dp, bottom = 6.dp))
-                            InlineAction("略过") { close(true) }
+                            val ask = stringResource(R.string.inline_ask)
+                            val skip = stringResource(R.string.inline_skip)
+                            val review = stringResource(R.string.inline_review)
+                            SwipeInk(Modifier.weight(1f), q, motion, !closing && !s.blocked,
+                                stringResource(R.string.inline_release_review), skip, { s.detail(q) }, { close(true) }) { swipe ->
+                                Text(q.error.ifBlank { q.hint.ifBlank { ask } }, style = body, color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                        .clickable(enabled = !closing && !s.blocked, role = Role.Button,
+                                            onClickLabel = review, onClick = { s.detail(q) }).then(swipe)
+                                        .padding(start = 10.dp, top = 6.dp, bottom = 6.dp))
+                            }
+                            InlineAction(skip, enabled = !closing && !s.blocked) { close(true) }
                         }
                         else -> {
-                            ComposeRequest(s, q, draft, onLiteral, onKeep, motion, short, closing) { close(false) }
+                            ComposeRequest(s, q, draft, onLiteral, onKeep, motion, short, split, closing) { close(false) }
                             val arriving = remember { q.typed && q.input.isEmpty() }
                             if (motion && arriving) MeltAt(q, body)
                         }
@@ -140,11 +153,14 @@ import kotlin.math.roundToInt
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable private fun StopLine(s: Studio, q: Question, motion: Boolean, close: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        PartnerPen(motion && s.prefs.breathe)
-        InlineAction("停止回答", accented = true) { s.stop(q) }
-        if (q.continuous) InlineAction("结束对话", click = close)
+    FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            PartnerPen(motion && s.prefs.breathe)
+            InlineAction(stringResource(R.string.inline_stop), accented = true, mark = Mark.STOP) { s.stop(q) }
+        }
+        if (q.continuous) InlineAction(stringResource(R.string.inline_end), click = close)
     }
 }
 
@@ -184,14 +200,14 @@ import kotlin.math.roundToInt
 
 @Composable private fun ComposeRequest(
     s: Studio, q: Question, draft: DraftInput, onLiteral: () -> Unit, onKeep: () -> Unit,
-    motion: Boolean, short: Boolean, closing: Boolean, close: () -> Unit,
+    motion: Boolean, short: Boolean, split: Boolean, closing: Boolean, close: () -> Unit,
 ) {
     val p = s.prefs
     val colors = MaterialTheme.colorScheme
     val oneTime = s.privatePaper || p.mode == 0
     val connect = !p.connected && !q.quietOnly
     fun submit() {
-        if (closing || !draft.ready() || s.blocked || s.connecting || s.question !== q) return
+        if (closing || !draft.ready() || s.blocked || s.connecting || s.question !== q || s.route != Route.PAPER) return
         s.pauseChat(q)
         when {
             q.unsupported -> { q.kind = "讨论"; q.error = "" }
@@ -200,50 +216,64 @@ import kotlin.math.roundToInt
         }
     }
     fun toggle() {
-        if (closing || !draft.ready() || s.blocked) return
+        if (closing || !draft.ready() || s.blocked || s.question !== q) return
         s.pauseChat(q)
         if (s.expanded) s.collapse(q) else s.detail(q)
     }
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            InstructionField(s, q, draft, ::submit, onLiteral, Modifier.weight(1f), short)
-            InlineAction(when {
-                q.unsupported -> "改为讨论"
-                q.quietOnly -> "陪我"
-                connect -> "连接"
-                oneTime -> "仅这一次"
-                else -> "发送"
-            }, Modifier.testTag("send"), enabled = !closing && !s.blocked && (connect || q.unsupported || q.readyToSend),
-                accented = true, click = ::submit)
-            IconAction(Mark.CLOSE, if (q.continuous) "结束对话并丢弃暂留回答" else "取消临时指令", onClick = close)
+        val available = !closing && !s.blocked && !s.connecting
+        val summary = requestSummary(s, q)
+        // Reposition the same AndroidView on resize so preedit, selection and the input connection survive.
+        Layout(content = {
+            InstructionField(s, q, draft, ::submit, onLiteral, Modifier.fillMaxWidth(), short)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                InlineAction(stringResource(when {
+                    q.unsupported -> R.string.inline_discuss
+                    q.quietOnly -> R.string.inline_accompany
+                    connect -> R.string.inline_connect
+                    oneTime -> R.string.inline_once
+                    else -> R.string.glyph_send
+                }), Modifier.testTag("send"), enabled = available && (connect || q.unsupported || q.readyToSend),
+                    accented = true, click = ::submit)
+                IconAction(Mark.CLOSE, stringResource(if (q.continuous) R.string.inline_end_discard else R.string.inline_cancel),
+                    enabled = available, onClick = close)
+            }
+        }, modifier = Modifier.fillMaxWidth()) { children, limits ->
+            val loose = limits.copy(minWidth = 0, minHeight = 0)
+            val actions = children[1].measure(loose)
+            val stacked = split || limits.maxWidth - actions.width < 192.dp.roundToPx()
+            val field = children[0].measure(loose.copy(maxWidth = if (stacked) limits.maxWidth else limits.maxWidth - actions.width))
+            val height = if (stacked) field.height + actions.height else maxOf(field.height, actions.height)
+            layout(limits.maxWidth, height) {
+                field.placeRelative(0, if (stacked) 0 else (height - field.height) / 2)
+                actions.placeRelative(limits.maxWidth - actions.width, if (stacked) field.height else (height - actions.height) / 2)
+            }
         }
-        if (q.error.isNotBlank() && !(q.quick && connect && q.error == requestSummary(s, q))) InlineNote(q.error, error = true)
+        if (q.error.isNotBlank() && !(q.quick && connect && q.error == summary)) InlineNote(q.error, error = true)
+        val scopeLabel = stringResource(if (s.expanded) R.string.inline_scope_hide else R.string.inline_scope)
         if (q.continuous && s.sensing && !connect && !q.quietOnly) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val seconds = q.countdown
-                if (seconds > 0) InlineAction("${seconds} 秒后发送 · 停止", Modifier.weight(1f).testTag("pause-chat"), accented = true) {
+                if (seconds > 0) InlineAction(stringResource(R.string.inline_countdown, seconds), Modifier.weight(1f).testTag("pause-chat"), accented = true) {
                     s.pauseChat(q)
                 } else Box(Modifier.weight(1f)) {
                     InlineNote(when {
-                        s.expanded -> "核对中，暂停自动发送"
-                        q.input.isNotBlank() -> "已暂停，继续输入后重新计时"
-                        q.parent != q.thread.lastOrNull() -> "停笔 ${p.chatDelay} 秒发送，只带所选回答"
-                        else -> "停笔 ${p.chatDelay} 秒发送，只带上次回答"
+                        s.expanded -> stringResource(R.string.inline_review_pause)
+                        q.input.isNotBlank() -> stringResource(R.string.inline_paused)
+                        q.parent != q.thread.lastOrNull() -> stringResource(R.string.inline_send_selected, p.chatDelay)
+                        else -> stringResource(R.string.inline_send_last, p.chatDelay)
                     })
                 }
-                InlineAction(if (s.expanded) "收起" else "核对", click = ::toggle)
+                InlineAction(scopeLabel, Modifier.testTag("inline-scope").widthIn(max = 132.dp), enabled = available, click = ::toggle)
             }
         } else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(requestSummary(s, q), Modifier.weight(1f).heightIn(min = 48.dp)
-                .clickable(role = Role.Button,
-                    onClickLabel = if (s.expanded) "收起发送范围" else "核对发送范围", onClick = ::toggle)
-                .padding(vertical = 5.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
+            Text(summary, Modifier.weight(1f).padding(vertical = 5.dp), maxLines = 2, overflow = TextOverflow.Ellipsis,
                 fontSize = 13.sp, lineHeight = 19.sp, color = colors.onSurfaceVariant)
-            InlineAction(if (s.expanded) "收起" else "${q.kind} · 核对", click = ::toggle)
+            InlineAction(scopeLabel, Modifier.testTag("inline-scope").widthIn(max = 132.dp), enabled = available, click = ::toggle)
         }
         InlineOptions(s.expanded, motion) { RequestDetails(s, q, draft, onLiteral, onKeep) }
         if (q.answer.isNotBlank()) {
-            InlineNote("回答未完成，无法采纳。")
+            InlineNote(stringResource(R.string.inline_incomplete))
             Text(q.answer, style = passageStyle(s), color = colors.primary)
         }
     }
@@ -263,12 +293,12 @@ internal class DraftInput {
     val p = s.prefs
     val send by rememberUpdatedState(submit)
     val literal by rememberUpdatedState(onLiteral)
-    val hint = when {
-        q.rewrite -> "改写要求（可留空）"
-        q.continuous || q.parent.isNotBlank() -> "继续追问"
-        q.kind == "陪伴" -> "静静陪我"
-        else -> "想问什么？"
-    }
+    val hint = stringResource(when {
+        q.rewrite -> R.string.inline_rewrite_hint
+        q.continuous || q.parent.isNotBlank() -> R.string.inline_follow
+        q.kind == "陪伴" -> R.string.inline_quiet_hint
+        else -> R.string.inline_ask_hint
+    })
     AndroidView(factory = { context ->
         InstructionEdit(context).apply {
             draft.field = this
@@ -324,6 +354,9 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     var lostFocus: () -> Unit = {}
     private var replacing = false
     private var preedit = false
+    private var connectionId = 0L
+    private var batchDepth = 0
+    private var sawComposition = false
     private var committedAt = -1000L
     private val composing get() = BaseInputConnection.getComposingSpanStart(editableText) >= 0
     private val page = resources.getFont(R.font.mean_page)
@@ -364,7 +397,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     }
 
     fun syncFromStudio(value: String) {
-        if (!replacing && !composing && !preedit && !value.contentEquals(editableText)) replaceDraft(value)
+        if (!replacing && batchDepth == 0 && !composing && !preedit && !value.contentEquals(editableText)) replaceDraft(value)
     }
 
     fun replaceDraft(value: String) {
@@ -374,16 +407,21 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     }
 
     private fun syncDraft() {
-        val active = composing
+        val pending = composing
+        if (pending) sawComposition = true
+        val active = pending || batchDepth > 0
         if (active != preedit) {
             preedit = active
-            if (!active) committedAt = SystemClock.uptimeMillis()
+            if (!active && sawComposition) {
+                committedAt = SystemClock.uptimeMillis()
+                sawComposition = false
+            }
             compositionChanged(active)
         }
         if (!active) changed(editableText.toString())
     }
 
-    fun ready(): Boolean = !composing && !preedit && isAttachedToWindow
+    fun ready(): Boolean = !replacing && batchDepth == 0 && !composing && !preedit && isAttachedToWindow
     private fun safeKey() = ready() && SystemClock.uptimeMillis() - committedAt >= 150L
     private fun enter(): Boolean { if (safeKey()) onSubmit(); return true }
     private fun restore() = length() == 0 && safeKey() && onRestore()
@@ -411,10 +449,39 @@ internal class InstructionEdit(context: Context) : EditText(context) {
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
         val native = super.onCreateInputConnection(outAttrs) ?: return null
+        val id = ++connectionId
+        if (batchDepth > 0) {
+            batchDepth = 0
+            syncDraft()
+            lostFocus()
+        }
         outAttrs.imeOptions = outAttrs.imeOptions and EditorInfo.IME_FLAG_NO_ENTER_ACTION.inv()
         return object : InputConnectionWrapper(native, false) {
+            override fun beginBatchEdit(): Boolean {
+                if (id != connectionId || !super.beginBatchEdit()) return false
+                batchDepth++
+                if (batchDepth == 1) syncDraft()
+                return true
+            }
+            override fun endBatchEdit(): Boolean {
+                if (id != connectionId || batchDepth == 0) return false
+                return try { super.endBatchEdit() } finally {
+                    batchDepth--
+                    if (batchDepth == 0) syncDraft()
+                }
+            }
+            override fun closeConnection() {
+                super.closeConnection()
+                if (id == connectionId) {
+                    connectionId++
+                    batchDepth = 0
+                    syncDraft()
+                    lostFocus()
+                }
+            }
             // Wait for the IME to finish applying both the text and the composing spans.
             private fun updateText(edit: () -> Boolean): Boolean {
+                if (id != connectionId) return false
                 replacing = true
                 return try { edit() } finally { replacing = false; syncDraft() }
             }
@@ -427,20 +494,21 @@ internal class InstructionEdit(context: Context) : EditText(context) {
             override fun setComposingRegion(start: Int, end: Int, textAttribute: TextAttribute?): Boolean =
                 updateText { super.setComposingRegion(start, end, textAttribute) }
             override fun finishComposingText(): Boolean {
+                if (id != connectionId) return false
                 if (!composing && !preedit) return super.finishComposingText()
                 return updateText { super.finishComposingText() }
             }
             override fun performEditorAction(editorAction: Int): Boolean =
-                if (editorAction == EditorInfo.IME_ACTION_SEND || editorAction == EditorInfo.IME_ACTION_DONE) enter()
-                else super.performEditorAction(editorAction)
+                id == connectionId && (if (editorAction == EditorInfo.IME_ACTION_SEND || editorAction == EditorInfo.IME_ACTION_DONE) enter()
+                else super.performEditorAction(editorAction))
             override fun commitText(text: CharSequence, newCursorPosition: Int): Boolean =
-                if (text.toString() == "\n") enter() else updateText { super.commitText(text, newCursorPosition) }
+                if (text.toString() == "\n") id == connectionId && enter() else updateText { super.commitText(text, newCursorPosition) }
             override fun commitText(text: CharSequence, newCursorPosition: Int, textAttribute: TextAttribute?): Boolean =
-                if (text.toString() == "\n") enter() else updateText { super.commitText(text, newCursorPosition, textAttribute) }
+                if (text.toString() == "\n") id == connectionId && enter() else updateText { super.commitText(text, newCursorPosition, textAttribute) }
             override fun deleteSurroundingText(beforeLength: Int, afterLength: Int): Boolean =
-                beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingText(beforeLength, afterLength) }
+                id == connectionId && beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingText(beforeLength, afterLength) }
             override fun deleteSurroundingTextInCodePoints(beforeLength: Int, afterLength: Int): Boolean =
-                beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingTextInCodePoints(beforeLength, afterLength) }
+                id == connectionId && beforeLength > 0 && afterLength == 0 && restore() || updateText { super.deleteSurroundingTextInCodePoints(beforeLength, afterLength) }
         }
     }
 }
@@ -456,59 +524,85 @@ internal class InstructionEdit(context: Context) : EditText(context) {
         q.pick = index
         if (q.chosen.isNotBlank()) action()
     }
-    val saveLabel = if (q.rewrite) "替换原句" else "采纳"
+    val saveLabel = stringResource(if (q.rewrite) R.string.inline_replace else R.string.inline_write)
+    val discardLabel = stringResource(R.string.inline_discard)
+    val tapLabel = stringResource(if (followAllowed) R.string.inline_follow else R.string.inline_pick)
+    val enabled = !closing && !s.blocked
     Column(Modifier.fillMaxWidth()) {
         options.forEachIndexed { index, text ->
             key(index, text) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
-                    if (options.size > 1) InlineAction(if (pick == index) "✓" else (index + 1).toString(),
-                        Modifier.semantics { selected = index == pick; contentDescription = "选中备选 ${index + 1}" },
-                        accented = pick == index) { act(index) {} }
-                    AnswerLine(text, body, motion, if (followAllowed) "继续追问" else "选中回答", saveLabel, "略过",
-                        modifier = Modifier.weight(1f).testTag("complete-answer"), enabled = !closing && !s.blocked,
+                    if (options.size > 1) Candidate(index, options.size, pick == index, enabled) { act(index) {} }
+                    AnswerLine(text, body, motion, tapLabel, saveLabel, discardLabel,
+                        modifier = Modifier.weight(1f), tag = "complete-answer", enabled = enabled,
                         follow = { act(index) { if (followAllowed) s.follow(q) } },
                         save = { act(index, onAdopt) }, discard = { act(index) { close(true) } })
                 }
             }
         }
-        AnswerOptions(s, q, motion) {
-            InlineAction(saveLabel, Modifier.testTag("inline-adopt"), enabled = !closing && !s.blocked, accented = true) {
+        AnswerOptions(s, q, motion, enabled) {
+            InlineAction(saveLabel, Modifier.testTag("inline-adopt"), enabled = enabled, accented = true) {
                 act(pick, onAdopt)
             }
-            InlineAction("略过") { act(pick) { close(true) } }
-            InlineAction(if (q.rewrite) "再改改" else "换一句") { act(pick) { s.again(q) } }
-            if (q.continuous) InlineAction("结束对话") { act(pick) { close(false) } }
+            InlineAction(discardLabel, Modifier.testTag("inline-discard"), enabled) { act(pick) { close(true) } }
+            InlineAction(stringResource(R.string.inline_retry), Modifier.testTag("inline-retry"), enabled) { act(pick) { s.again(q) } }
+            if (q.continuous) InlineAction(stringResource(R.string.inline_end), enabled = enabled) { act(pick) { close(false) } }
         }
-        if (!followAllowed) InlineNote("仅本次发送，不会带入上次回答。")
+        if (!followAllowed) InlineNote(stringResource(R.string.inline_manual))
         if (q.error.isNotBlank()) InlineNote(q.error, error = true)
+    }
+}
+
+@Composable private fun Candidate(index: Int, count: Int, chosen: Boolean, enabled: Boolean, pick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val description = stringResource(R.string.inline_choice, index + 1, count)
+    Row(Modifier.testTag("inline-choice-${index + 1}").sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+        .semantics { selected = chosen; contentDescription = description }
+        .clickable(enabled = enabled, role = Role.RadioButton, onClick = pick).padding(end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(stringResource(R.string.inline_number, index + 1), Modifier.clearAndSetSemantics {},
+            fontWeight = FontWeight.Medium, fontSize = 15.sp, lineHeight = 22.sp,
+            color = if (chosen) colors.primary else colors.onSurfaceVariant)
+        if (chosen) Glyph(Mark.CHECK, colors.primary, Modifier.size(18.dp)) else Spacer(Modifier.size(18.dp))
     }
 }
 
 @Composable private fun AnswerLine(
     text: String, body: TextStyle, motion: Boolean, tapLabel: String, saveLabel: String, discardLabel: String,
-    modifier: Modifier = Modifier, enabled: Boolean, follow: () -> Unit, save: () -> Unit, discard: () -> Unit,
+    modifier: Modifier = Modifier, tag: String, enabled: Boolean, follow: () -> Unit, save: () -> Unit, discard: () -> Unit,
 ) {
-    val gestures = if (!enabled) Modifier else Modifier
-        .clickable(role = Role.Button, onClickLabel = tapLabel, onClick = follow)
-        .inkSwipes(text, motion, save, discard)
-        .semantics {
-            stateDescription = "暂未写入正文"
-            customActions = listOf(CustomAccessibilityAction(saveLabel) { save(); true },
-                CustomAccessibilityAction(discardLabel) { discard(); true })
-        }
-    Text(text, style = body, color = MaterialTheme.colorScheme.primary,
-        modifier = modifier.fillMaxWidth().heightIn(min = 48.dp).then(gestures).padding(vertical = 6.dp))
+    val state = stringResource(R.string.inline_unwritten)
+    SwipeInk(modifier, text, motion, enabled, saveLabel, discardLabel, save, discard) { swipe ->
+        Text(text, style = body, color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(tag)
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = tapLabel, onClick = follow)
+                .then(swipe).semantics {
+                    stateDescription = state
+                    if (enabled) customActions = listOf(CustomAccessibilityAction(saveLabel) { save(); true },
+                        CustomAccessibilityAction(discardLabel) { discard(); true })
+                }.padding(vertical = 6.dp))
+    }
 }
 
-@Composable private fun Modifier.inkSwipes(key: Any, motion: Boolean, right: () -> Unit, left: () -> Unit): Modifier {
+// Keep the tagged node and its actions on the text. Only the artwork moves. The cue follows the touched line
+// so it also stays visible halfway through a long, scrolled answer.
+@Composable private fun SwipeInk(
+    modifier: Modifier, key: Any, motion: Boolean, enabled: Boolean, rightLabel: String, leftLabel: String,
+    right: () -> Unit, left: () -> Unit, content: @Composable (Modifier) -> Unit,
+) {
     val dx = remember(key) { mutableFloatStateOf(0f) }
+    val anchor = remember(key) { mutableIntStateOf(0) }
+    var cue by remember(key) { mutableIntStateOf(0) }
+    val view = LocalView.current
     val save by rememberUpdatedState(right)
     val discard by rememberUpdatedState(left)
-    return pointerInput(key) {
+    val gestures = if (!enabled) Modifier else Modifier.pointerInput(key, view) {
         val swipe = 48.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             var dragging = false
+            var signalled = false
+            anchor.intValue = down.position.y.roundToInt()
             try {
                 while (true) {
                     val change = awaitPointerEvent().changes.singleOrNull() ?: break
@@ -522,6 +616,16 @@ internal class InstructionEdit(context: Context) : EditText(context) {
                         change.consume()
                         if (abs(delta.y) > abs(delta.x) * 1.4f && abs(delta.y) > viewConfiguration.touchSlop) break
                         dx.floatValue = delta.x
+                        val armed = abs(delta.x) >= swipe
+                        cue = when {
+                            abs(delta.x) < viewConfiguration.touchSlop -> 0
+                            delta.x > 0 -> if (armed) 2 else 1
+                            else -> if (armed) -2 else -1
+                        }
+                        if (armed && !signalled) {
+                            signalled = true
+                            view.performHapticFeedback(HapticFeedbackConstants.GESTURE_THRESHOLD_ACTIVATE)
+                        }
                     }
                     if (!change.pressed) {
                         if (dragging) when {
@@ -531,12 +635,30 @@ internal class InstructionEdit(context: Context) : EditText(context) {
                         break
                     }
                 }
-            } finally { dx.floatValue = 0f }
+            } finally { dx.floatValue = 0f; cue = 0 }
         }
     }.graphicsLayer {
         if (motion) {
             translationX = dx.floatValue * .6f
             alpha = (1f - abs(dx.floatValue) / 235.dp.toPx()).coerceIn(.3f, 1f)
+        }
+    }
+    Box(modifier) {
+        content(gestures)
+        if (cue != 0 && enabled) {
+            val colors = MaterialTheme.colorScheme
+            val label = stringResource(when {
+                abs(cue) == 2 -> R.string.inline_release
+                cue > 0 -> R.string.inline_swipe_right
+                else -> R.string.inline_swipe_left
+            }, if (cue > 0) rightLabel else leftLabel)
+            Box(Modifier.matchParentSize()) {
+                Text(label, Modifier.align(Alignment.TopCenter).offset { IntOffset(0, (anchor.intValue - 20.dp.roundToPx()).coerceAtLeast(0)) }
+                    .testTag("inline-swipe").semantics { liveRegion = LiveRegionMode.Polite }
+                    .background(if (abs(cue) == 2) colors.secondaryContainer else colors.surfaceVariant, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 12.dp, vertical = 6.dp), fontSize = 14.sp, lineHeight = 20.sp,
+                    fontWeight = FontWeight.Medium, color = if (abs(cue) == 2) colors.onSecondaryContainer else colors.onSurface)
+            }
         }
     }
 }

@@ -15,7 +15,8 @@ import kotlin.math.roundToInt
 /** Private to the paper. Never add a URLSpan, ReplacementSpan or a parcelable clipboard style. */
 internal interface PaperSpan : NoCopySpan
 
-internal data class Palette(val ink: Int, val ai: Int, val muted: Int, val em: Float, val density: Float) {
+internal data class Palette(val ink: Int, val ai: Int, val muted: Int, val em: Float, val density: Float,
+                            val markAi: Boolean = false) {
     fun wash(alpha: Int) = (ink and 0xffffff) or (alpha shl 24)
 
     fun span(mark: Mark): PaperSpan = when (mark.kind) {
@@ -31,7 +32,7 @@ private class Detail(private val kind: Kind, private val palette: Palette) : Cha
         when (kind) {
             Kind.AI -> {
                 tp.color = palette.ai
-                if (palette.ai == palette.ink || palette.ai == palette.muted) tp.isUnderlineText = true
+                if (palette.markAi || palette.ai == palette.ink || palette.ai == palette.muted) tp.isUnderlineText = true
             }
             Kind.SYNTAX -> tp.color = palette.muted
             Kind.LINK -> tp.isUnderlineText = true
@@ -47,7 +48,7 @@ private open class Font(protected val kind: Kind, protected val value: Int, prot
     override fun updateMeasureState(tp: TextPaint) {
         when (kind) {
             Kind.HEADING -> {
-                tp.textSize *= scale[value - 1]
+                tp.textSize *= headingScale(value)
                 tp.isFakeBoldText = true
             }
             Kind.BOLD, Kind.TASK -> tp.isFakeBoldText = true
@@ -65,10 +66,10 @@ private open class Font(protected val kind: Kind, protected val value: Int, prot
         if (kind == Kind.CODE || kind == Kind.TASK) tp.bgColor = palette.wash(if (value == 1) 38 else 22)
     }
 
-    private companion object {
-        val scale = floatArrayOf(1.56f, 1.4f, 1.28f, 1.18f, 1.1f, 1.03f)
-    }
 }
+
+private val scales = floatArrayOf(1.56f, 1.4f, 1.28f, 1.18f, 1.1f, 1.03f)
+internal fun headingScale(level: Int) = scales[level - 1]
 
 /** One span per logical paragraph. Wrapped lines keep the gutter without inserting any text. */
 private class Paragraph(kind: Kind, value: Int, palette: Palette) : Font(kind, value, palette), LeadingMarginSpan {

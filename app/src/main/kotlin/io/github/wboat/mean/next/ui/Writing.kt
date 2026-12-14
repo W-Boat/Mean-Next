@@ -4,6 +4,8 @@ import android.view.inputmethod.InputMethodManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
+import androidx.compose.animation.*
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -19,6 +21,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -26,6 +29,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.doOnPreDraw
 import io.github.wboat.mean.next.editor.PaperEdit
+import io.github.wboat.mean.next.R
+import io.github.wboat.mean.next.markup.decorate
+import io.github.wboat.mean.next.markup.ReadingPaper
 import io.github.wboat.mean.next.settings.InlineConnection
 import io.github.wboat.mean.next.text.Manuscript
 import io.github.wboat.mean.next.text.Patch
@@ -55,7 +61,8 @@ private class PaperHost {
     val windowHeight = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
     val export = rememberLauncherForActivityResult(CreateDocument("text/plain"), s::exportTo)
     val markdown = rememberLauncherForActivityResult(CreateDocument("text/markdown"), s::exportTo)
-    var choosing by remember(m) { mutableStateOf(false) }
+    val desk = s.desk
+    val reducedMotion = !LocalMotion.current
     fun current() = host.view?.takeIf { s.book === m && s.route == Route.PAPER && it.isAttachedToWindow }
     fun setKeyboardVisible(show: Boolean) {
         val view = current() ?: return
@@ -63,6 +70,7 @@ private class PaperHost {
             if (s.inlineVisible && view.rootView.findFocus() != null && !view.isFocused) keyboard?.show()
             else view.focusForWriting()
         } else {
+            view.cancelKeyboard()
             s.question?.let(s::pauseChat)
             keyboard?.hide()
             view.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
@@ -77,7 +85,7 @@ private class PaperHost {
     fun ask(rewrite: Boolean, typed: Boolean = false, quick: Boolean = false) {
         val view = ready() ?: return
         if (view.selectionStart >= 0 && view.selectionEnd >= 0) s.select(view.selectionStart, view.selectionEnd)
-        choosing = false
+        if (s.desk.isNotEmpty()) return
         s.toolsOpen = false
         s.ask(rewrite, typed, inline = true, quick = quick)
     }
@@ -90,8 +98,12 @@ private class PaperHost {
         view.refreshStyle(m.ink)
         if (!s.inlineVisible) {
             if (shown) view.focusForWriting() else view.requestFocus()
-            view.post { if (view === current() && view.selectionEnd >= 0) view.bringPointIntoView(view.selectionEnd) }
         }
+    }
+    DisposableEffect(m) {
+        val binding = DeskHost(::current, ::applyPatch)
+        s.deskHost = binding
+        onDispose { if (s.deskHost === binding) s.deskHost = null }
     }
     fun commit(action: () -> Patch?) { if (ready() != null) action()?.let(::applyPatch) }
     fun adopt(q: Question, turn: Int = -1) {
@@ -101,31 +113,51 @@ private class PaperHost {
         s.pause { current()?.let { it.isFocused && it.hasWindowFocus() && !it.composing && it.allowsCompanion() && !s.toolsOpen } == true }
     }
     fun partner() { setKeyboardVisible(false); s.partner() }
-    fun writeFile(md: Boolean) {
-        choosing = false
+    fun writeFile(md: Boolean, selection: Boolean, rescue: Boolean = false) {
+        s.closeDesk()
         current()?.flushHash()
-        if (s.stageExport()) runCatching {
+        if (s.stageExport(selection, md || rescue)) runCatching {
             (if (md) markdown else export).launch("Mean-${LocalDate.now()}." + if (md) "md" else "txt")
         }.onFailure { s.exportTo(null); s.message = "无法打开文件选择器。" }
     }
     val q = s.question
     val inline = s.inlineVisible && q != null
-    val headerVisible = !host.hideTools || ime || inline || s.saving == SaveState.FAILED
-    BackHandler(choosing || s.toolsOpen && !inline) { choosing = false; s.toolsOpen = false }
+    val headerVisible = !host.hideTools || ime || inline || desk.isNotEmpty() || s.saving == SaveState.FAILED
+    BackHandler(desk.isNotEmpty() || s.toolsOpen && !inline) { s.closeDesk(); s.toolsOpen = false }
+    if (desk == "read") {
+        val source = remember(m) { m.snapshot() }
+        val first = remember(m) { s.viewport.first }
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconAction(Mark.BACK, stringResource(R.string.desk_edit)) { s.closeDesk() }
+                Text(stringResource(R.string.desk_read), Modifier.weight(1f), fontSize = 16.sp)
+                TextButton(onClick = { s.closeDesk() }) { Text(stringResource(R.string.desk_edit)) }
+            }
+            ReadingPaper(s, source, first, s.markdown, { at ->
+                s.select(at, at)
+                s.viewport = at to 0
+                s.closeDesk()
+            }, Modifier.weight(1f).fillMaxWidth().testTag("reading")) { start, offset ->
+                if (s.desk == "read" && s.book === m) s.viewport = start to offset
+            }
+        }
+        return
+    }
     LaunchedEffect(inline, q, q?.running, q?.complete, s.connecting) {
         val view = current() ?: return@LaunchedEffect
         if (!inline) {
             view.spacingBelow(0, 0)
             if (host.active && !view.isFocused) view.requestFocus()
         } else {
-            choosing = false
             s.toolsOpen = false
             if (!s.connecting && (q?.running == true || q?.complete == true) && !view.isFocused) view.requestFocus()
         }
         host.active = inline
     }
     BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
-        if (!e.isAltPressed || e.type != KeyEventType.KeyDown || s.blocked || current()?.composing == true || s.connecting) false
+        if (s.blocked || current()?.composing == true || s.connecting || desk.isNotEmpty()) false
+        else if (!inline && s.toolShortcut?.invoke(e) == true) true
+        else if (!e.isAltPressed || e.type != KeyEventType.KeyDown) false
         else when {
             e.key == Key.J && !inline -> { ask(false); true }
             e.key == Key.H && !inline -> { s.library(); true }
@@ -136,44 +168,51 @@ private class PaperHost {
             else -> false
         }
     }) {
-        val horizontal = when { maxWidth < 360.dp -> 16.dp; maxWidth > 580.dp -> 44.dp; else -> 22.dp }
+        val horizontal = when { p.margin > 0 -> p.margin.dp; maxWidth < 360.dp -> 16.dp; maxWidth > 580.dp -> 44.dp; else -> 22.dp }
+        val wide = maxWidth >= 360.dp && density.fontScale <= 1.5f
         val room = maxHeight
         val tight = room < 310.dp
-        val top = if (windowHeight < 520.dp || tight) 4.dp else (windowHeight * .064f).coerceIn(20.dp, 60.dp)
+        val top = if (windowHeight < 520.dp || tight) 8.dp else (windowHeight * .038f).coerceIn(24.dp, 36.dp)
+        LaunchedEffect(s.toolsOpen, desk, tight) {
+            if (ime && tight && (s.toolsOpen || desk in listOf("more", "paste", "outline", "format"))) setKeyboardVisible(false)
+        }
         Column(Modifier.fillMaxSize()) {
-            if (!(tight && (inline || ime || s.toolsOpen))) {
+            val duration = if (reducedMotion) 0 else 200
+            AnimatedVisibility(headerVisible && !(tight && (inline || ime || s.toolsOpen || desk.isNotEmpty())),
+                enter = expandVertically(tween(duration), expandFrom = Alignment.Top) + fadeIn(tween(duration)),
+                exit = shrinkVertically(tween(duration), shrinkTowards = Alignment.Top) + fadeOut(tween(duration))) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 7.dp)
                     .keyboardGesture(::setKeyboardVisible), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { setKeyboardVisible(false); s.library() }, enabled = !s.blocked) {
                         Glyph(Mark.BOOK, colors.onSurface, Modifier.size(19.dp)); Spacer(Modifier.width(7.dp))
-                        Text("文稿", fontSize = 15.sp, color = colors.onSurface)
+                        Text(stringResource(R.string.desk_library), fontSize = 15.sp, color = colors.onSurface)
                     }
                     Spacer(Modifier.weight(1f))
                     if (inline) {
-                        if (ime) TextButton(onClick = { setKeyboardVisible(false) }) { Text("收键盘") }
+                        if (ime) IconAction(Mark.HIDE_KEYBOARD, stringResource(R.string.desk_hide_keyboard)) { setKeyboardVisible(false) }
                         if (s.connecting || q?.complete == true || q?.running == true)
-                            IconAction(Mark.CLOSE, "结束对话", !s.blocked) { s.dismissQuestion() }
+                            IconAction(Mark.CLOSE, stringResource(R.string.desk_end_conversation), !s.blocked) { s.dismissQuestion() }
                     } else {
-                        if (headerVisible) {
-                            if (s.canUndo) IconAction(Mark.UNDO, "撤销", !s.blocked) { commit(s::undo) }
-                            if (s.canRedo) IconAction(Mark.REDO, "重做", !s.blocked) { commit(s::redo) }
-                            if (s.saving != SaveState.BLANK) IconAction(Mark.EXPORT, "导出正文", !s.blocked) { choosing = !choosing }
+                        val enabled = !s.blocked && !s.deskBusy
+                        if (!ime || !p.strip || desk.isNotEmpty()) {
+                            IconAction(Mark.UNDO, stringResource(R.string.desk_undo), enabled && s.canUndo) { commit(s::undo) }
+                            if (wide) IconAction(Mark.REDO, stringResource(R.string.desk_redo), enabled && s.canRedo) { commit(s::redo) }
                         }
-                        IconAction(Mark.MOON, "我的伙伴", !s.blocked, ::partner)
+                        if (wide) IconAction(Mark.PARTNER, stringResource(R.string.desk_partner), enabled) { s.closeDesk(); partner() }
+                        IconAction(Mark.MORE, stringResource(R.string.desk_more), enabled) {
+                            if (desk.isNotEmpty()) s.closeDesk() else if (ready() != null) s.openDesk("more")
+                        }
                     }
                 }
             }
-            if (choosing && !inline) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = horizontal),
+            if (s.saving == SaveState.FAILED) Row(Modifier.fillMaxWidth().testTag("rescue").padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                Text("仅导出正文", color = colors.onSurfaceVariant, fontSize = 13.sp)
-                TextButton(onClick = { writeFile(true) }) { Text("Markdown") }
-                TextButton(onClick = { writeFile(false) }) { Text("TXT") }
-                TextButton(onClick = { choosing = false }) { Text("取消") }
-            }
-            if (s.saving == SaveState.FAILED) Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("未保存，请勿关闭文稿。", Modifier.weight(1f), color = colors.error, fontSize = 14.sp)
-                TextButton(onClick = s::flush) { Text("重试") }
+                Text(stringResource(R.string.desk_failure), Modifier.weight(1f).semantics { liveRegion = LiveRegionMode.Polite }, color = colors.error, fontSize = 15.sp)
+                IconAction(Mark.RETRY, stringResource(R.string.desk_retry), onClick = s::flush)
+                IconAction(Mark.COPY, stringResource(R.string.desk_copy)) { s.copyText(full = true) }
+                IconAction(Mark.EXPORT, stringResource(R.string.desk_save_as)) { writeFile(false, false, rescue = true) }
+            } else if (s.saving != SaveState.BLANK && m.length == 0 && !s.typing && !inline && desk.isEmpty()) {
+                TextButton(onClick = { setKeyboardVisible(false); s.library(true) }) { Text(stringResource(R.string.desk_blank_history)) }
             }
             Box(Modifier.fillMaxWidth().weight(1f)) {
                 Box(Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(horizontal).keyboardGesture(::setKeyboardVisible))
@@ -182,6 +221,23 @@ private class PaperHost {
                     AndroidView(factory = { ctx ->
                         PaperEdit(ctx).apply {
                             host.view = this
+                            applyInput = { at, until, value, a, b ->
+                                if (current() !== this || s.deskBusy) false else {
+                                    val patch = s.replace(at, until, value, a, b)
+                                    if (patch != null) applyPatch(patch)
+                                    patch != null
+                                }
+                            }
+                            onCopy = { if (current() === this && hasSelection()) s.copyText(); true }
+                            onCut = {
+                                if (s.hasSelection && !s.typing && !s.deskBusy && !s.blocked && s.copyText()) {
+                                    val a = minOf(m.start, m.end)
+                                    s.replace(a, maxOf(m.start, m.end), "", a, a)?.let(::applyPatch)
+                                }
+                                true
+                            }
+                            onPaste = { s.pasteText(it) }
+                            templateNext = { s.templateNext?.invoke() == true }
                             load(m.snapshot(), m.start, m.end)
                             restoreViewport(s.viewport.first, s.viewport.second)
                             manualInput = { host.manual = it }
@@ -205,6 +261,7 @@ private class PaperHost {
                             onAnchor = { x, y, bottom ->
                                 if (host.view === this && s.book === m) {
                                     host.x = x; host.top = y; host.bottom = bottom
+                                    s.deskHost?.refresh()
                                     if (!s.inlineVisible) s.viewport = viewport()
                                     if (scrollY < host.scroll || scrollY == 0) host.hideTools = false
                                     host.scroll = scrollY
@@ -225,10 +282,10 @@ private class PaperHost {
                                 }
                             }
                             dragAction = { item -> when (item) {
-                                "复制" -> { onTextContextMenuItem(android.R.id.copy); Unit }
-                                "改写" -> ask(true)
-                                "提问" -> ask(false)
-                                "续写" -> { ask(false); s.question?.let { it.kind = "续写"; it.input = "沿着这段话继续写。" } }
+                                "copy" -> { onTextContextMenuItem(android.R.id.copy); Unit }
+                                "rewrite" -> ask(true)
+                                "ask" -> ask(false)
+                                "continue" -> { ask(false); s.question?.let { it.kind = "续写"; it.input = "沿着这段话继续写。" } }
                             } }
                             askRequested = { ask(false) }
                             undoRequested = { commit(s::undo) }
@@ -237,6 +294,9 @@ private class PaperHost {
                     }, modifier = Modifier.fillMaxSize().padding(top = head, bottom = 4.dp).testTag("paper")
                         .onFocusChanged { if (!it.hasFocus) s.cancelPause() },
                         onReset = null, onRelease = { view ->
+                            view.cancelKeyboard()
+                            view.applyInput = { _, _, _, _, _ -> false }
+                            view.onCopy = { true }; view.onCut = { true }; view.onPaste = { true }; view.templateNext = { false }
                             if (host.view === view) host.view = null
                             if (s.book === m) { s.composition(false); s.cancelPause() }
                             view.changed = { _, _, _ -> }; view.selected = { _, _ -> }; view.compositionChanged = {}
@@ -244,13 +304,15 @@ private class PaperHost {
                             view.redoRequested = {}; view.wakeRequested = {}; view.askRequested = {}
                             view.hashRequested = {}; view.dragAction = {}; view.keyboardSwipe = {}; view.handoffText = { false }
                         }, update = { view ->
-                            val unavailable = s.blocked || !m.hasCompleteUtf16 || kotlin.math.abs(m.start - m.end) > 16384
+                            val unavailable = s.blocked || desk.isNotEmpty() || !m.hasCompleteUtf16 || kotlin.math.abs(m.start - m.end) > 16384
                             view.literalAt = p.literalAt || unavailable
                             view.literalHash = p.literalHash || unavailable
                             view.appearance(colors.onSurface.toArgb(), colors.surface.toArgb(), colors.primary.toArgb(),
                                 p.size, p.spacing, p.breathe, p.motion, p.serif)
-                            view.paragraphGap(p.gap)
-                            view.renderStyle(p.markdown, s.marks, colors.primary.toArgb(), colors.onSurfaceVariant.toArgb())
+                            view.configureInput(p, s.markdown)
+                            view.decorate(p, p.focus, s.hasSelection || inline || desk.isNotEmpty() || s.toolsOpen)
+                            view.paragraphGap(if (p.rules == 0) p.gap else 0)
+                            view.renderStyle(s.markdown, s.marks, colors.primary.toArgb(), colors.onSurfaceVariant.toArgb())
                         })
                     if (inline && q != null) key(q) {
                         // The native line reserves the measured height. No synthetic character enters Editable.
@@ -278,7 +340,7 @@ private class PaperHost {
                             InlineConnection(p, s.blocked, s::savePrefs, s::closeConnection)
                         } else Inline(s, q, { adopt(q) }, { commit { s.keep(q, true) } },
                             { commit { s.keep(q, false) } }, line, onSaveTurn = { adopt(q, it) })
-                    } else if (!s.typing && !s.privatePaper && q == null && (s.presence || s.quietAck || p.mode == 2 && !ime)) {
+                    } else if (desk.isEmpty() && !s.typing && !s.privatePaper && q == null && (s.presence || s.quietAck || p.mode == 2 && !ime)) {
                         val after = with(density) { host.bottom.toDp() } + head
                         if (after >= 0.dp && after + 48.dp <= maxHeight && m.end == m.length && !s.hasSelection) {
                             Row(Modifier.offset(y = after).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
@@ -292,10 +354,15 @@ private class PaperHost {
                     }
                 }
             }
-            if (!inline) WritingTools(s, ::current, ime, s.toolsOpen, { s.toolsOpen = !s.toolsOpen }, ::applyPatch,
+            if (desk.isNotEmpty() && !inline) DeskPanel(s, m,
+                Modifier.heightIn(max = (room - if (tight) 52.dp else 142.dp).coerceIn(72.dp, 400.dp)),
+                { setKeyboardVisible(false) }, { md, selection -> writeFile(md, selection) })
+            else if (!inline) WritingTools(s, ::current, ime, s.toolsOpen, { s.toolsOpen = !s.toolsOpen }, ::applyPatch,
                 { rewrite -> if (q != null && !q.stale && !rewrite) s.reopen() else ask(rewrite) }, ::setKeyboardVisible,
                 Modifier.heightIn(max = (room - if (tight) 44.dp else 138.dp).coerceIn(52.dp, 338.dp))
-                    .keyboardGesture(::setKeyboardVisible, firstRowOnly = true))
+                    .keyboardGesture(::setKeyboardVisible, firstRowOnly = true)) { modifier ->
+                        DeskStatus(s, m, modifier)
+                    }
         }
     }
 }

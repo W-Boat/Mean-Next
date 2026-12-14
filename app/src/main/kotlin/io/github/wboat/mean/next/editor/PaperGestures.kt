@@ -23,6 +23,7 @@ internal class PaperGestures(private val host: PaperEdit) {
     private var start = -1
     private var end = -1
     private var initialScroll = 0
+    private var belowText = false
     val menu = SelectionMenu(host)
 
     private val hold = Runnable {
@@ -53,7 +54,8 @@ internal class PaperGestures(private val host: PaperEdit) {
         val line = layout.getLineForVertical(y.toInt())
         val blank = y >= layout.height || x < layout.getLineLeft(line) - 12 * dp ||
             x > layout.getLineRight(line) + 12 * dp || host.length() == 0
-        if (blank) return if (host.swipesEnabled) Mode.BLANK else Mode.NATIVE
+        belowText = y >= layout.height && !host.composing
+        if (blank) return if (host.swipesEnabled || belowText) Mode.BLANK else Mode.NATIVE
         if (!host.dragEnabled || !host.hasSelection() || host.composing || y < 0) return Mode.NATIVE
         start = host.selectionStart
         end = host.selectionEnd
@@ -66,6 +68,9 @@ internal class PaperGestures(private val host: PaperEdit) {
         layout.getSelectionPath(left, right, path)
         val clip = Region(0, layout.getLineTop(line), layout.width, layout.getLineBottom(line))
         if (!Region().apply { setPath(path, clip) }.contains(x.toInt(), y.toInt())) return Mode.NATIVE
+        if (SelectionTargets(event.x, event.y, host.width.toFloat(), host.height.toFloat(), dp).items.isEmpty()) {
+            return Mode.NATIVE
+        }
         val top = layout.getLineForVertical(host.scrollY - host.extendedPaddingTop)
         val bottom = layout.getLineForVertical(host.scrollY + host.height - host.extendedPaddingTop)
         layout.getSelectionPath(maxOf(minOf(start, end), layout.getLineStart(top)),
@@ -105,7 +110,7 @@ internal class PaperGestures(private val host: PaperEdit) {
             return true
         }
         val moved = dx * dx + dy * dy > slop * slop
-        if (mode == Mode.BLANK && moved && abs(dy) > abs(dx) * 1.4f &&
+        if (mode == Mode.BLANK && host.swipesEnabled && moved && abs(dy) > abs(dx) * 1.4f &&
             !host.canScrollVertically(if (dy < 0) 1 else -1)
         ) {
             main.removeCallbacks(hold)
@@ -121,7 +126,13 @@ internal class PaperGestures(private val host: PaperEdit) {
             return true
         }
         if (up || moved) {
+            val tail = mode == Mode.BLANK && belowText && up && !moved
             replay()
+            if (tail) {
+                host.passToEditor(event)
+                host.tapBelow()
+                return true
+            }
             return false
         }
         return true

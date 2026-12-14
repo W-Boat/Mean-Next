@@ -6,7 +6,6 @@ import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.IndicationNodeFactory
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
@@ -18,9 +17,9 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
@@ -28,8 +27,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
@@ -37,6 +36,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wboat.mean.next.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
@@ -204,66 +205,91 @@ private class LastPage(var destination: Any, var depth: Int)
     }
     if (!motion) return this
     return graphicsLayer {
-        translationX = slide.value * minOf(size.width * .055f, 24.dp.toPx())
+        translationX = slide.value * minOf(size.width * .055f, 24.dp.toPx()) * if (layoutDirection == LayoutDirection.Rtl) -1f else 1f
         alpha = 1f - .38f * abs(slide.value)
     }
 }
 
-internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, REDO, EXPORT, ARROW, SEND, STOP, MOON }
+internal enum class Mark(val title: Int, val mirror: Boolean = false) {
+    BACK(R.string.glyph_back, true), BOOK(R.string.glyph_book), ADD(R.string.glyph_add), CLOSE(R.string.glyph_close),
+    GEAR(R.string.glyph_gear), UNDO(R.string.glyph_undo, true), REDO(R.string.glyph_redo, true), EXPORT(R.string.glyph_export),
+    ARROW(R.string.glyph_arrow, true), SEND(R.string.glyph_send), STOP(R.string.glyph_stop), MOON(R.string.glyph_moon),
+    PARTNER(R.string.glyph_partner), MORE(R.string.glyph_more), TOOLS(R.string.glyph_tools), KEYBOARD(R.string.glyph_keyboard),
+    HIDE_KEYBOARD(R.string.glyph_hide_keyboard), OUTLINE(R.string.glyph_outline, true), READ(R.string.glyph_read),
+    EDIT(R.string.glyph_edit), HISTORY(R.string.glyph_history), LOCK(R.string.glyph_lock), COPY(R.string.glyph_copy),
+    PASTE(R.string.glyph_paste), SEARCH(R.string.glyph_search), REPLACE(R.string.glyph_replace, true), FORMAT(R.string.glyph_format, true),
+    PIN(R.string.glyph_pin), CHECK(R.string.glyph_check), SORT(R.string.glyph_sort, true), SELECT(R.string.glyph_select),
+    INVERT(R.string.glyph_invert), MERGE(R.string.glyph_merge), SAVE(R.string.glyph_save), PAPER(R.string.glyph_paper),
+    SHARE(R.string.glyph_share, true), COMPARE(R.string.glyph_compare, true), RETRY(R.string.glyph_retry),
+    FEEDBACK(R.string.glyph_feedback, true), DELETE(R.string.glyph_delete), DRAG(R.string.glyph_drag), ASK(R.string.glyph_ask),
+    REWRITE(R.string.glyph_rewrite), CONTINUE(R.string.glyph_continue, true), AI(R.string.glyph_ai), FILTER(R.string.glyph_filter),
+    TEMPLATE(R.string.glyph_template, true), PREVIOUS(R.string.glyph_previous), NEXT(R.string.glyph_next), RETURN(R.string.glyph_return),
+
+    // Physical cursor movement always denotes the side of the visible line. Logical start/end follow direction.
+    LEFT(R.string.glyph_left), RIGHT(R.string.glyph_right), EXTEND_LEFT(R.string.glyph_extend_left), EXTEND_RIGHT(R.string.glyph_extend_right),
+    LINE_START(R.string.glyph_line_start, true), LINE_END(R.string.glyph_line_end, true), PARAGRAPH(R.string.glyph_paragraph),
+    ALL(R.string.glyph_all), FIRST(R.string.glyph_first), LAST(R.string.glyph_last), COLLAPSE(R.string.glyph_collapse),
+    FIND(R.string.glyph_find), RAISE(R.string.glyph_raise, true), LOWER(R.string.glyph_lower, true),
+    INDENT(R.string.glyph_indent, true), OUTDENT(R.string.glyph_outdent, true),
+
+    QUOTE(R.string.glyph_quote, true), BOLD(R.string.glyph_bold), ITALIC(R.string.glyph_italic), STRIKE(R.string.glyph_strike),
+    LINK(R.string.glyph_link), LIST(R.string.glyph_list, true), NUMBERED(R.string.glyph_numbered), TODO(R.string.glyph_todo),
+    DONE(R.string.glyph_done), CODE(R.string.glyph_code), CODE_BLOCK(R.string.glyph_code_block), FORMULA(R.string.glyph_formula),
+    FOOTNOTE(R.string.glyph_footnote),
+}
 
 @Composable internal fun Glyph(mark: Mark, color: Color, modifier: Modifier = Modifier) {
-    Canvas(modifier.size(22.dp)) {
-        scale(size.minDimension / 24f, pivot = Offset.Zero) {
-            val pen = Stroke(1.8f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-            fun line(x: Float, y: Float, a: Float, b: Float) = drawLine(color, Offset(x,y), Offset(a,b), 1.8f, StrokeCap.Round)
-            fun path(make: Path.() -> Unit) = drawPath(Path().apply(make), color, style = pen)
-            when (mark) {
-                Mark.BACK -> path { moveTo(15f,4f); lineTo(7f,12f); lineTo(15f,20f) }
-                Mark.ARROW -> path { moveTo(9f,6f); lineTo(15f,12f); lineTo(9f,18f) }
-                Mark.ADD -> { line(4f,12f,20f,12f); line(12f,4f,12f,20f) }
-                Mark.CLOSE -> { line(5f,5f,19f,19f); line(5f,19f,19f,5f) }
-                Mark.BOOK -> path {
-                    moveTo(2f,4f); quadraticTo(7f,2f,12f,5f); quadraticTo(17f,2f,22f,4f)
-                    lineTo(22f,19f); quadraticTo(17f,17f,12f,20f); quadraticTo(7f,17f,2f,19f)
-                    close(); moveTo(12f,5f); lineTo(12f,20f)
-                }
-                Mark.GEAR -> {
-                    line(3f,7f,6f,7f); line(12f,7f,21f,7f); drawCircle(color,3f,Offset(9f,7f),style=pen)
-                    line(3f,17f,12f,17f); line(18f,17f,21f,17f); drawCircle(color,3f,Offset(15f,17f),style=pen)
-                }
-                Mark.UNDO -> path {
-                    moveTo(9f,4f); lineTo(3f,10f); lineTo(9f,16f); moveTo(3f,10f); lineTo(14f,10f)
-                    cubicTo(22f,10f,22f,20f,15f,20f)
-                }
-                Mark.REDO -> path {
-                    moveTo(15f,4f); lineTo(21f,10f); lineTo(15f,16f); moveTo(21f,10f); lineTo(10f,10f)
-                    cubicTo(2f,10f,2f,20f,9f,20f)
-                }
-                Mark.MOON -> path {
-                    moveTo(10f,2.5f); cubicTo(-2f,5f,1f,22f,13f,21f)
-                    quadraticTo(19f,20.5f,21f,14f); cubicTo(14f,16f,8f,10f,10f,2.5f); close()
-                }
-                Mark.EXPORT -> path {
-                    moveTo(4f,13f); lineTo(4f,21f); lineTo(20f,21f); lineTo(20f,13f)
-                    moveTo(12f,15f); lineTo(12f,2f); moveTo(7f,7f); lineTo(12f,2f); lineTo(17f,7f)
-                }
-                Mark.SEND -> path { moveTo(12f,20f); lineTo(12f,4f); moveTo(5f,11f); lineTo(12f,4f); lineTo(19f,11f) }
-                Mark.STOP -> drawRect(color, Offset(6f,6f), androidx.compose.ui.geometry.Size(12f,12f))
-            }
+    val palette = MaterialTheme.colorScheme
+    val ink = if (mark == Mark.PARTNER) palette.onSurface.copy(alpha = color.alpha) else color
+    val accent = palette.primary.copy(alpha = color.alpha)
+    Spacer(modifier.size(24.dp).drawWithCache {
+        val bounds = android.graphics.RectF(0f, 0f, size.width, size.height)
+        val pen = ink.toArgb()
+        val blue = accent.toArgb()
+        onDrawBehind {
+            drawGlyph(drawContext.canvas.nativeCanvas, mark, bounds, pen, blue, layoutDirection == LayoutDirection.Rtl)
         }
-    }
+    })
 }
 
 @Composable internal fun IconAction(mark: Mark, label: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Box(Modifier.size(48.dp).clip(CircleShape).semantics { contentDescription = label }
-        .clickable(enabled = enabled, role = Role.Button, onClick = onClick), contentAlignment = Alignment.Center) {
-        Glyph(mark, MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else .28f))
+    IconAction(mark, label, enabled, null, onClick)
+}
+
+@Composable internal fun IconAction(mark: Mark, label: String, enabled: Boolean = true, selected: Boolean?, onClick: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    IconFace(mark, enabled, selected == true, focused, pressed,
+        Modifier.semantics {
+            contentDescription = label
+            if (selected != null) this.selected = selected
+        }.clickable(source, indication = null, enabled = enabled, role = Role.Button, onClick = onClick))
+}
+
+@Composable internal fun IconFace(mark: Mark, enabled: Boolean, selected: Boolean, focused: Boolean, pressed: Boolean,
+                                 modifier: Modifier = Modifier, sample: Boolean = false) {
+    val colors = MaterialTheme.colorScheme
+    val down = if (pressed && enabled) 1f else 0f
+    val pressure = if (LocalMotion.current && !sample) animateFloatAsState(down,
+        tween(if (pressed) 85 else 165, easing = LinearOutSlowInEasing), label = "icon") else null
+    val shape = RoundedCornerShape(13.dp)
+    Box(modifier.size(48.dp).padding(3.dp).graphicsLayer {
+        val scale = 1f - .045f * (pressure?.value ?: if (sample) down else 0f)
+        scaleX = scale
+        scaleY = scale
+    }.background(if (selected) colors.secondaryContainer else Color.Transparent, shape)
+        .then(if (focused && enabled) Modifier.border(2.dp, colors.primary, shape) else Modifier)
+        .drawBehind { drawRoundRect(colors.onSurface.copy(.1f * (pressure?.value ?: down)), cornerRadius = CornerRadius(13.dp.toPx())) },
+        contentAlignment = Alignment.Center) {
+        val ink = if (selected) colors.onSecondaryContainer else colors.onSurface
+        Glyph(mark, ink.copy(alpha = if (enabled) 1f else .38f))
     }
 }
 
 @Composable internal fun PageBar(title: String, onBack: () -> Unit, action: String, enabled: Boolean, onAction: () -> Unit) {
     Row(Modifier.fillMaxWidth().heightIn(min = 60.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        IconAction(Mark.BACK, "返回", onClick = onBack)
+        IconAction(Mark.BACK, stringResource(R.string.glyph_back), onClick = onBack)
         Text(title, Modifier.weight(1f).semantics { heading() }, fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
         if (action.isNotBlank()) TextButton(enabled = enabled, onClick = onAction) { Text(action, fontSize = 16.sp) }
     }

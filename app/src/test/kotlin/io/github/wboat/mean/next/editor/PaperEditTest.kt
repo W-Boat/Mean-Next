@@ -58,9 +58,11 @@ class PaperEditTest {
         input.beginBatchEdit()
         input.setComposingRegion(0, 1)
         input.finishComposingText()
+        assertTrue(view.composing)
+        assertEquals(listOf("begin"), events)
+        input.endBatchEdit()
         assertFalse(view.composing)
         assertEquals(listOf("begin", "end"), events)
-        input.endBatchEdit()
     }
 
     @Test fun patchBeforePreeditPreservesImeReplacementRange() {

@@ -11,10 +11,14 @@ import androidx.compose.runtime.saveable.LocalSaveableStateRegistry
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.store.Preferences
 import io.github.wboat.mean.next.ui.LineRow
@@ -24,9 +28,11 @@ import io.github.wboat.mean.next.ui.TextButton
 import io.github.wboat.mean.next.ui.ToggleRow
 import io.github.wboat.mean.next.ui.pageMotion
 
-private enum class Page(val title: String) {
-    HOME("设置"), CONNECTION("模型连接"), PAPER("纸面排版"), INPUT("输入与动效"),
-    COMPANION("我的伙伴"), STYLE("偏好与文风"), MEMORY("本机记忆"),
+private enum class Page(val title: Int) {
+    HOME(R.string.pref_home), CONNECTION(R.string.pref_connection), PAPER(R.string.pref_paper),
+    INPUT(R.string.pref_input), FOCUS(R.string.pref_focus_motion), OUTPUT(R.string.pref_output),
+    QUESTIONS(R.string.pref_questions), COMPANION(R.string.pref_companion),
+    STYLE(R.string.pref_style), MEMORY(R.string.pref_memory),
 }
 
 private class Destination(val page: Page, val scroll: ScrollState = ScrollState(0))
@@ -91,11 +97,12 @@ internal fun Settings(
     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
         Column(Modifier.fillMaxSize().pageMotion(current, nav.depth)) {
             PageBar(
-                title = current.page.title, onBack = back,
+                title = stringResource(current.page.title), onBack = back,
                 action = when {
                     current.page == Page.MEMORY || nav.pending != null -> ""
-                    saving -> "保存中"
-                    else -> "保存"
+                    saving -> stringResource(R.string.pref_saving)
+                    current.page == Page.CONNECTION -> stringResource(R.string.pref_save_connection)
+                    else -> stringResource(R.string.pref_save)
                 },
                 enabled = canSave,
                 onAction = {
@@ -118,39 +125,41 @@ internal fun Settings(
                 }
                 if (current.page == Page.MEMORY) {
                     MemoryPage(mind, editing, prefs.useMemory, onMind)
-                } else Column(
-                    Modifier.weight(1f).fillMaxWidth().verticalScroll(current.scroll)
-                        .padding(horizontal = 22.dp).padding(bottom = 36.dp),
-                ) {
+                } else SettingsBody(current.scroll, draft.takeIf { current.page == Page.PAPER }) {
                     when (current.page) {
                         Page.HOME -> {
-                            SectionTitle("伙伴与连接")
-                            LineRow("模型连接", connection.summary) { open(Page.CONNECTION) }
-                            LineRow("我的伙伴", when {
+                            SectionTitle(stringResource(R.string.pref_writing))
+                            LineRow(stringResource(Page.PAPER.title), stringResource(R.string.pref_paper_summary,
+                                stringResource(if (draft.dark) R.string.pref_night else if (draft.warm) R.string.pref_warm else R.string.pref_white),
+                                stringResource(if (draft.serif) R.string.pref_serif else R.string.pref_system_font), draft.size.toInt(),
+                            )) { open(Page.PAPER) }
+                            LineRow(stringResource(Page.INPUT.title), stringResource(R.string.pref_input_summary)) { open(Page.INPUT) }
+                            LineRow(stringResource(Page.FOCUS.title), stringResource(R.string.pref_focus_summary)) { open(Page.FOCUS) }
+                            LineRow(stringResource(Page.OUTPUT.title), stringResource(R.string.pref_output_summary)) { open(Page.OUTPUT) }
+                            SectionTitle(stringResource(R.string.pref_partner_group))
+                            LineRow(stringResource(Page.QUESTIONS.title), listOfNotNull(
+                                if (draft.literalAt) null else stringResource(R.string.pref_at_short),
+                                if (draft.literalHash) null else stringResource(R.string.pref_hash_short),
+                                stringResource(R.string.pref_chat_summary, draft.chatDelay),
+                            ).joinToString(" · ")) { open(Page.QUESTIONS) }
+                            LineRow(stringResource(Page.COMPANION.title), when {
                                 !form.styleValid -> "请检查称呼与偏好"
                                 privatePaper -> "本篇私密"
                                 quiet -> "静静陪我 · 临时"
                                 else -> modeLabel(draft.mode) + if (draft.mode == 0) "" else " · 停笔 ${draft.pause} 秒"
                             }) { open(Page.COMPANION) }
-                            SectionTitle("纸面与输入")
-                            LineRow("纸面排版", listOf(
-                                if (draft.dark) "深色" else if (draft.warm) "暖纸" else "白纸",
-                                if (draft.serif) "宋体" else "系统字体", "${draft.size.toInt()} sp",
-                            ).joinToString(" · ")) { open(Page.PAPER) }
-                            LineRow("输入与动效", listOfNotNull(
-                                if (draft.literalAt) null else "@ 提问",
-                                if (draft.literalHash) null else "# 发送",
-                                "连聊停笔 ${draft.chatDelay} 秒",
-                            ).joinToString(" · ")) {
-                                open(Page.INPUT)
-                            }
-                            SectionTitle("隐私")
+                            LineRow(stringResource(Page.CONNECTION.title), connection.summary) { open(Page.CONNECTION) }
+                            SectionTitle(stringResource(R.string.pref_privacy))
                             OfflineSetting(form, editing)
                             PrivateSetting(privatePaper, editing, onPrivate)
+                            Note(stringResource(R.string.pref_storage_note))
                         }
                         Page.CONNECTION -> ConnectionPage(form, connection, editing, connectionOnly)
                         Page.PAPER -> PaperPage(form, editing)
                         Page.INPUT -> InputPage(form, editing)
+                        Page.FOCUS -> FocusPage(form, editing)
+                        Page.OUTPUT -> OutputPage(form, editing)
+                        Page.QUESTIONS -> QuestionsPage(form, editing)
                         Page.COMPANION -> CompanionPage(
                             form, connection, editing, mind, reason, privatePaper, onPrivate, quiet,
                             onQuiet = { if (editing) { clearFocus(); nav.leave(form.changed, onQuiet) } }, onConnect = { open(Page.CONNECTION) },
@@ -164,7 +173,7 @@ internal fun Settings(
                         when {
                             !connection.valid && current.page != Page.CONNECTION -> Note("模型连接尚未填完，请返回检查。", true)
                             !form.styleValid && current.page != Page.STYLE -> Note("请在「我的伙伴」检查称呼与偏好。", true)
-                            else -> Note("点右上角「保存」后，所有页面的设置一起生效。")
+                            else -> Note(stringResource(R.string.pref_save_note))
                         }
                     }
                 }
@@ -174,15 +183,32 @@ internal fun Settings(
 }
 
 @Composable
+private fun ColumnScope.SettingsBody(scroll: ScrollState, paper: Preferences?, content: @Composable ColumnScope.() -> Unit) {
+    BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+        // Keep the sample beside the controls while scrolling. On short windows or at large
+        // font scales let the whole page scroll, so the preview cannot crowd out the controls.
+        val pin = paper != null && maxWidth >= 340.dp && maxHeight >= 500.dp &&
+            with(LocalDensity.current) { 30.sp.toDp() } <= 34.dp
+        Column(Modifier.fillMaxSize()) {
+            if (pin && paper != null) PaperPreview(paper)
+            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(bottom = 36.dp)) {
+                if (!pin && paper != null) PaperPreview(paper)
+                Column(Modifier.padding(horizontal = 22.dp), content = content)
+            }
+        }
+    }
+}
+
+@Composable
 internal fun OfflineSetting(form: SettingsForm, enabled: Boolean) {
-    ToggleRow("完全离线", form.draft.offline, "保留连接设置，暂停所有模型请求并关闭自动短答。", enabled) {
+    ToggleRow(stringResource(R.string.pref_offline), form.draft.offline, stringResource(R.string.pref_offline_note), enabled) {
         form.update(form.draft.copy(offline = it))
     }
 }
 
 @Composable
 internal fun PrivateSetting(privatePaper: Boolean, enabled: Boolean, onPrivate: (Boolean) -> Unit) {
-    ToggleRow("本篇私密", privatePaper, "立即生效。暂停自动陪伴、连聊、学习和偏好共享。手动提问需逐次确认。", enabled, onPrivate)
+    ToggleRow(stringResource(R.string.pref_private), privatePaper, stringResource(R.string.pref_private_note), enabled, onPrivate)
 }
 
 @Composable

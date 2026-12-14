@@ -24,7 +24,7 @@ internal fun List<InkRange>.normalizedInk(text: String): List<InkRange> {
     }
 }
 
-private fun List<InkRange>.firstAfter(offset: Int): Int {
+internal fun List<InkRange>.firstAfter(offset: Int): Int {
     var low = 0
     var high = size
     while (low < high) {

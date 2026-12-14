@@ -1,6 +1,7 @@
 package io.github.wboat.mean.next.ui
 
 import android.animation.ValueAnimator
+import android.app.Application
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.*
 import androidx.compose.animation.expandVertically
@@ -17,10 +18,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -53,14 +57,19 @@ internal val Question.readyToSend: Boolean
 
 @Composable internal fun InlineAction(
     label: String, modifier: Modifier = Modifier, enabled: Boolean = true, accented: Boolean = false,
+    mark: Mark? = null,
     click: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val ink = if (accented) colors.primary else colors.onSurfaceVariant
-    Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+    Row(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
         .clickable(enabled = enabled, role = Role.Button, onClick = click)
-        .padding(horizontal = 8.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
-        Text(label, color = if (enabled) ink else ink.copy(alpha = .46f), fontSize = 14.sp, lineHeight = 20.sp)
+        .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+        val tone = if (enabled) ink else ink.copy(alpha = .46f)
+        if (mark != null) Glyph(mark, tone, Modifier.size(20.dp))
+        Text(label, color = tone, fontSize = 14.sp, lineHeight = 21.sp,
+            fontWeight = if (accented) FontWeight.SemiBold else FontWeight.Normal)
     }
 }
 
@@ -80,18 +89,19 @@ internal val Question.readyToSend: Boolean
 // The compact line states what will leave the device. The same draft stays mounted while checking it.
 internal fun requestSummary(s: Studio, q: Question): String {
     val p = s.prefs
+    val app = s.getApplication<Application>()
     return when {
-        q.unsupported -> if (q.kind == "查证") "无法联网查证，可改为讨论" else "无法代为执行，可改为讨论"
-        q.quietOnly -> "只在本机陪伴，不联网"
-        p.offline -> "已开启完全离线，要求留在本机"
-        !p.connected -> "先连接模型，回来后再确认发送"
+        q.unsupported -> app.getString(if (q.kind == "查证") R.string.inline_no_search else R.string.inline_no_run)
+        q.quietOnly -> app.getString(R.string.inline_local)
+        p.offline -> app.getString(R.string.inline_offline)
+        !p.connected -> app.getString(R.string.inline_no_model)
         else -> buildList {
-            if (s.privatePaper || p.mode == 0) add("仅这一次")
-            if (q.parent.isNotBlank() && s.sensing) add("含所选回答")
-            if (!q.continuous && !q.quick && s.guidance.isNotBlank()) add("含偏好")
-            if (q.includeQuote && q.quote.isNotBlank()) add("含原句")
+            if (s.privatePaper || p.mode == 0) add(app.getString(R.string.inline_once))
+            if (q.parent.isNotBlank() && s.sensing) add(app.getString(R.string.inline_with_answer))
+            if (!q.continuous && !q.quick && s.guidance.isNotBlank()) add(app.getString(R.string.inline_with_prefs))
+            if (q.includeQuote && q.quote.isNotBlank()) add(app.getString(R.string.inline_with_quote))
             add(p.model)
-            if (q.includeQuote && q.quote.isNotBlank()) add("「${q.quote}」")
+            if (q.includeQuote && q.quote.isNotBlank()) add(app.getString(R.string.inline_quote_text, q.quote))
         }.joinToString(" · ")
     }
 }
@@ -107,92 +117,126 @@ internal fun requestSummary(s: Studio, q: Question): String {
         action()
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        val guidance = if (!q.quietOnly && !q.continuous && !q.quick) s.guidance else ""
         if (!q.quietOnly && !q.unsupported && p.connected) {
             val instruction = when {
-                q.input.isNotBlank() -> "本次要求"
-                q.rewrite -> "默认要求「保留原意，改写得更自然」"
-                else -> "${q.kind}要求"
+                q.input.isNotBlank() -> stringResource(R.string.inline_instruction)
+                q.rewrite -> stringResource(R.string.inline_default_rewrite)
+                else -> stringResource(R.string.inline_kind_instruction, q.kind)
             }
-            val parts = buildList {
-                add(instruction)
-                if (q.includeQuote && q.quote.isNotBlank()) add("原句")
-                if (q.parent.isNotBlank() && s.sensing) add("所选回答")
-                if (!q.continuous && !q.quick && s.guidance.isNotBlank()) add("伙伴偏好")
-            }
-            InlineNote("将向 ${p.model} 发送${parts.joinToString("、")}。" +
-                if (s.privatePaper || p.mode == 0) "仅限本次，不会自动追问。" else "")
+            val parts = mutableListOf(instruction)
+            if (q.includeQuote && q.quote.isNotBlank()) parts.add(stringResource(R.string.inline_original))
+            if (q.parent.isNotBlank() && s.sensing) parts.add(stringResource(R.string.inline_selected_answer))
+            if (guidance.isNotBlank()) parts.add(stringResource(R.string.inline_prefs))
+            InlineNote(stringResource(R.string.inline_send_to, p.model, parts.joinToString("、")) +
+                if (s.privatePaper || p.mode == 0) stringResource(R.string.inline_no_auto) else "")
         }
         if (!q.quietOnly && q.quote.isNotBlank()) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                InlineNote(if (q.includeQuote) "引用原句" else "未引用原句")
-                if (!q.rewrite) InlineAction(if (q.includeQuote) "移除引用" else "引用", accented = true) {
+            FlowRow(Modifier.fillMaxWidth()) {
+                Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+                    InlineNote(stringResource(if (q.includeQuote) R.string.inline_quoted else R.string.inline_unquoted))
+                }
+                if (!q.rewrite) InlineAction(stringResource(if (q.includeQuote) R.string.inline_remove_quote else R.string.glyph_quote), accented = true) {
                     modify { q.includeQuote = !q.includeQuote }
                 }
             }
             if (q.includeQuote) Text(q.quote, style = passageStyle(s), color = MaterialTheme.colorScheme.onSurface)
         }
         if (!q.quietOnly && s.sensing && q.parent.isNotBlank() && q.parent != q.thread.lastOrNull()) {
-            InlineNote("承接所选回答")
+            InlineNote(stringResource(R.string.inline_carry))
             Text(q.parent, style = passageStyle(s), color = MaterialTheme.colorScheme.primary)
         }
-        if (!q.quietOnly && !q.continuous && !q.quick && s.guidance.isNotBlank()) InlineNote(s.guidance)
+        if (guidance.isNotBlank()) InlineNote(guidance)
         if (!q.rewrite) FlowRow(Modifier.fillMaxWidth()) {
-            for (kind in listOf("讨论", "续写", "仿写", "反驳", "陪伴")) {
-                Choice(kind, q.kind == kind) { modify { q.kind = kind; q.error = "" } }
+            for ((kind, label) in kinds) {
+                Choice(stringResource(label), q.kind == kind) { modify { q.kind = kind; q.error = "" } }
             }
         }
         FlowRow(Modifier.fillMaxWidth()) {
-            for (style in listOf("短答", "反问", "备选", "展开")) {
-                Choice(style, q.style == style) { modify { q.style = style } }
+            for ((style, label) in styles) {
+                Choice(stringResource(label), q.style == style) { modify { q.style = style } }
             }
         }
         FlowRow(Modifier.fillMaxWidth()) {
-            InlineAction("换行") { modify { draft.newLine() } }
-            if (q.literal.isNotEmpty()) InlineAction("还原 ${q.literal}") { modify(onLiteral) }
-            if (q.input.isNotBlank()) InlineAction("保留为正文") { modify(onKeep) }
-            if (!q.quietOnly && p.connected) InlineAction("检查连接") { modify { s.settings(true) } }
+            InlineAction(stringResource(R.string.inline_new_line)) { modify { draft.newLine() } }
+            if (q.literal.isNotEmpty()) InlineAction(stringResource(R.string.inline_restore, q.literal)) { modify(onLiteral) }
+            if (q.input.isNotBlank()) InlineAction(stringResource(R.string.inline_convert), Modifier.testTag("inline-convert")) { modify(onKeep) }
+            if (!q.quietOnly && p.connected) InlineAction(stringResource(R.string.inline_connection_check)) { modify { s.settings(true) } }
         }
     }
 }
 
+// Values to the left are request protocol keys, independent of the locale of the visible label.
+private val kinds = mapOf("讨论" to R.string.inline_discussion, "续写" to R.string.glyph_continue,
+    "仿写" to R.string.inline_imitate, "反驳" to R.string.inline_rebut, "陪伴" to R.string.inline_companion)
+private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.string.inline_rhetorical,
+    "备选" to R.string.inline_options, "展开" to R.string.inline_expand)
+
 @Composable private fun Choice(label: String, active: Boolean, click: () -> Unit) {
-    InlineAction(if (active) "✓ $label" else label, Modifier.semantics { selected = active },
+    val colors = MaterialTheme.colorScheme
+    InlineAction(label, Modifier.semantics { selected = active }.background(
+        if (active) colors.secondaryContainer else androidx.compose.ui.graphics.Color.Transparent, RoundedCornerShape(12.dp)),
         accented = active, click = click)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun AnswerOptions(s: Studio, q: Question, motion: Boolean, actions: @Composable () -> Unit) {
+@Composable internal fun AnswerOptions(s: Studio, q: Question, motion: Boolean, enabled: Boolean, actions: @Composable () -> Unit) {
+    var more by remember(q) { mutableStateOf(false) }
     var compare by remember(q) { mutableStateOf(false) }
     var feedback by remember(q) { mutableStateOf(false) }
     val quoted = q.includeQuote && q.quote.isNotBlank()
+    val canCompare = quoted || q.input.isNotBlank()
     FlowRow(Modifier.fillMaxWidth()) {
         actions()
-        if (quoted || q.input.isNotBlank()) InlineAction(when {
-            compare -> "收起对照"
-            quoted -> "对照原句"
-            else -> "查看要求"
-        }) { compare = !compare }
-        if (s.sensing) InlineAction(if (feedback) "收起反馈" else "反馈") { feedback = !feedback }
-    }
-    InlineOptions(compare, motion) {
-        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (quoted) Text(q.quote, style = passageStyle(s), color = MaterialTheme.colorScheme.onSurface)
-            if (q.input.isNotBlank()) InlineNote(q.input)
+        if (canCompare || s.sensing) {
+            val state = stringResource(if (more) R.string.inline_more_open else R.string.inline_more_closed)
+            InlineAction(stringResource(if (more) R.string.inline_hide else R.string.glyph_more),
+                Modifier.testTag("inline-more").semantics { stateDescription = state }, enabled, mark = Mark.MORE) {
+                more = !more
+            }
         }
     }
-    InlineOptions(feedback && s.sensing, motion) {
+    InlineOptions(more, motion) {
         Column {
-            if (!s.prefs.learning) InlineNote("自动学习已关闭，不记录表达偏好。")
             FlowRow(Modifier.fillMaxWidth()) {
-                if (s.prefs.learning) for ((event, label) in listOf("short" to "再短些", "question" to "只提问",
-                    "listen" to "只倾听", "continue" to "多续写")) {
-                    InlineAction(label) { s.feedback(q, event) }
+                if (canCompare) InlineAction(stringResource(when {
+                    compare -> R.string.inline_hide_compare
+                    quoted -> R.string.inline_compare
+                    else -> R.string.inline_view_request
+                }), Modifier.testTag("inline-compare"), enabled && more, accented = compare, mark = Mark.COMPARE) {
+                    compare = !compare
+                    feedback = false
                 }
-                InlineAction("这次别打扰") { s.feedback(q, "dismiss") }
-                if (q.feedback.isNotBlank()) InlineAction("撤销反馈") { s.feedback(q, "undo") }
+                if (s.sensing) InlineAction(stringResource(if (feedback) R.string.inline_hide_feedback else R.string.glyph_feedback),
+                    Modifier.testTag("inline-feedback"), enabled && more, accented = feedback, mark = Mark.FEEDBACK) {
+                    feedback = !feedback
+                    compare = false
+                }
             }
-            if (q.feedback.isNotBlank()) Text(q.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-                fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            InlineOptions(compare, motion) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (quoted) Text(q.quote, style = passageStyle(s), color = MaterialTheme.colorScheme.onSurface)
+                    if (q.input.isNotBlank()) InlineNote(q.input)
+                }
+            }
+            InlineOptions(feedback && s.sensing, motion) {
+                Column {
+                    val active = enabled && more && feedback && s.sensing
+                    if (!s.prefs.learning) InlineNote(stringResource(R.string.inline_learning_off))
+                    FlowRow(Modifier.fillMaxWidth()) {
+                        if (s.prefs.learning) for ((event, label) in feedbackChoices) {
+                            InlineAction(stringResource(label), enabled = active) { s.feedback(q, event) }
+                        }
+                        InlineAction(stringResource(R.string.inline_no_interrupt), enabled = active) { s.feedback(q, "dismiss") }
+                        if (q.feedback.isNotBlank()) InlineAction(stringResource(R.string.inline_undo_feedback), enabled = active) { s.feedback(q, "undo") }
+                    }
+                    if (q.feedback.isNotBlank()) Text(q.feedback, Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
         }
     }
 }
+
+private val feedbackChoices = mapOf("short" to R.string.inline_shorter, "question" to R.string.inline_only_ask,
+    "listen" to R.string.inline_listen, "continue" to R.string.inline_continue_more)

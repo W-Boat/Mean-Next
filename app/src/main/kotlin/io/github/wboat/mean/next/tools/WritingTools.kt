@@ -1,21 +1,16 @@
 package io.github.wboat.mean.next.tools
 
+import android.content.res.Configuration
+import android.view.KeyEvent as AndroidKey
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.gestures.draggable
-import androidx.compose.foundation.gestures.rememberDraggableState
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items as rowItems
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.lazy.grid.*
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -23,178 +18,172 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.editor.PaperEdit
 import io.github.wboat.mean.next.text.Patch
 import io.github.wboat.mean.next.ui.*
 
-private enum class Shelf(val label: String) {
-    EDIT("编辑"), SYMBOLS("符号"), MARKDOWN("排版"), TEMPLATES("模板"), PINS("固定"),
-    FIND("查找"), DRAFT("编辑模板"),
+internal fun visibleRows(rows: Int, landscape: Boolean, room: Boolean) =
+    rows.coerceIn(0, if (landscape || !room) 1 else 2)
+
+internal fun shortcutIndex(code: Int): Int? = when (code) {
+    in AndroidKey.KEYCODE_1..AndroidKey.KEYCODE_9 -> code - AndroidKey.KEYCODE_1
+    AndroidKey.KEYCODE_0 -> 9
+    else -> null
+}
+
+internal fun fullyVisible(offset: Int, size: Int, start: Int, end: Int) =
+    size > 0 && offset >= start && offset + size <= end
+
+private fun LazyListState.numbered(): List<Any> {
+    val info = layoutInfo
+    return info.visibleItemsInfo.asSequence().filter {
+        fullyVisible(it.offset, it.size, info.viewportStartOffset, info.viewportEndOffset)
+    }.take(10).map { it.key }.toList()
 }
 
 @Composable internal fun WritingTools(
     s: Studio, view: () -> PaperEdit?, ime: Boolean, expanded: Boolean, toggle: () -> Unit,
     apply: (Patch) -> Unit, ask: (Boolean) -> Unit, visibility: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    status: @Composable (Modifier) -> Unit = { Status(s, it) },
 ) {
     val m = s.book ?: return
-    val host = ToolHost(s, m, view, apply)
-    val tools = remember(s.prefs.toolbar) { Toolbox.decode(s.prefs.toolbar) }
-    var shelf by remember(m) { mutableStateOf(Shelf.EDIT) }
-    var original by remember(m) { mutableStateOf<ToolKey?>(null) }
-    fun leaveForm() { shelf = if (shelf == Shelf.DRAFT) Shelf.TEMPLATES else Shelf.EDIT }
-    BackHandler(expanded && (shelf == Shelf.FIND || shelf == Shelf.DRAFT)) { leaveForm() }
-    LaunchedEffect(expanded) {
-        if (!expanded && (shelf == Shelf.FIND || shelf == Shelf.DRAFT)) leaveForm()
+    val currentView by rememberUpdatedState(view)
+    val currentPatch by rememberUpdatedState(apply)
+    val host = remember(s, m) { ToolHost(s, m, { currentView() }) { currentPatch(it) } }
+    val context = LocalContext.current
+    val prefs = s.prefs
+    val tools = remember(prefs.toolbar) {
+        val saved = Toolbox.decode(prefs.toolbar)
+        // Undo is always present at the leading edge. It no longer occupies a movable slot.
+        saved.pins.firstOrNull { it.command == Command.UNDO }?.let { saved.toggle(it) } ?: saved
     }
-    fun save(next: Toolbox): Boolean {
+    val landscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val focused = LocalWindowInfo.current.isWindowFocused
+    val count = if (prefs.strip) prefs.toolRows else 0
+    var alt by remember(m, focused, count, prefs.shortcuts, s.blocked) { mutableStateOf(false) }
+    var extend by remember(m) { mutableStateOf(false) }
+    var draft by remember(m, expanded) { mutableStateOf(false) }
+    var original by remember(m) { mutableStateOf<ToolKey?>(null) }
+    BackHandler(draft) { draft = false }
+    fun save(next: Toolbox, rows: Int = count): Boolean {
         if (s.blocked || s.book !== m) return false
         val json = next.encode()
-        if (json == null) { s.message = "快捷栏已满，请先移除一些固定项或缩短模板。"; return false }
-        s.saveToolbar(json)
+        if (json == null) { s.message = context.getString(R.string.tool_full); return false }
+        s.saveToolbar(json, rows)
         return true
     }
-    fun pin(key: ToolKey) { save(tools.toggle(key)) }
     fun use(key: ToolKey) {
+        if (s.blocked || draft || !s.enabled(key)) return
         when (key.command) {
             Command.KEYBOARD -> visibility(!ime)
-            Command.FIND -> if (host.ready() != null) {
-                shelf = Shelf.FIND
-                if (!expanded) toggle()
-            }
             else -> host.run(key)
         }
     }
-    fun enabled(key: ToolKey) = !s.blocked && when (key.command) {
-        Command.UNDO -> s.canUndo
-        Command.REDO -> s.canRedo
-        Command.COLLAPSE, Command.COPY -> s.hasSelection
-        else -> true
+    fun pin(key: ToolKey) {
+        if (key.command == Command.UNDO) return
+        val next = if (count == 2 && tools.split == null) tools.copy(split = tools.boundary).toggle(key) else tools.toggle(key)
+        if (save(next) && count == 0 && key !in tools.pins) s.message = context.getString(R.string.tool_hidden)
     }
-    @Composable fun button(key: ToolKey, inRow: Boolean = false) {
-        val symbol = key.id.startsWith("s:")
-        val pinned = key in tools.pins
-        val label = if (key.command == Command.KEYBOARD) { if (ime) "收键盘" else "开键盘" } else key.label
-        val base = if (inRow) Modifier.widthIn(48.dp, 104.dp).testTag(if (symbol) "symbol-${key.label}" else "pin-${key.id}")
-            else Modifier.fillMaxWidth()
-        val modifierForKey = if (key.command == Command.DRAG) base.cursorDrag { host.step(it) } else base
-        val colors = MaterialTheme.colorScheme
-        val active = enabled(key)
-        val shape = RoundedCornerShape(12.dp)
-        Box(modifierForKey.heightIn(min = 48.dp).clip(shape)
-            .then(if (inRow) Modifier else Modifier.background(colors.surfaceVariant))
-            .semantics {
-                if (symbol || key.command == Command.DRAG) contentDescription = key.title
-                stateDescription = if (pinned) "已固定" else "未固定"
-            }
-            .combinedClickable(enabled = !s.blocked, role = Role.Button,
-                onLongClickLabel = if (pinned) "取消固定" else "固定到首行", onLongClick = { pin(key) },
-                onClick = { if (active) use(key) })
-            .padding(horizontal = 4.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
-            Text(label, maxLines = if (inRow) 1 else 2, overflow = TextOverflow.Ellipsis,
-                fontSize = if (symbol && label != "空格" && label != "换行") 18.sp else 14.sp,
-                color = when {
-                    !active -> colors.onSurfaceVariant.copy(alpha = .55f)
-                    symbol && label in s.suggestions -> colors.primary
-                    key.command == Command.DELETE -> colors.error
-                    else -> colors.onSurface
-                })
-        }
+    fun edit(item: ToolKey?) {
+        if (host.ready() != null) { alt = false; original = item; draft = true }
     }
     key(m) {
-        Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
-            HorizontalDivider(Modifier.padding(horizontal = 16.dp), color = MaterialTheme.colorScheme.outlineVariant)
-            Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                val suggestions = s.suggestions
-                val row = remember(tools, suggestions) { tools.strip(suggestions) }
-                if (ime && s.prefs.strip && row.isNotEmpty()) {
-                    val stripState = rememberLazyListState()
-                    LaunchedEffect(suggestions) { if (suggestions.isNotEmpty()) stripState.scrollToItem(0) }
-                    LazyRow(Modifier.weight(1f), state = stripState) {
-                        rowItems(row, key = { it.id }) { button(it, inRow = true) }
-                    }
-                } else Status(s, Modifier.weight(1f))
-                val q = s.question?.takeUnless { it.stale }
-                if (s.hasSelection) Action("改写", enabled = !s.blocked) { if (host.ready() != null) ask(true) }
-                else if (q != null) IconAction(Mark.CLOSE, "放弃这次提问", onClick = s::dismissQuestion)
-                Action(when {
-                    q?.running == true -> "正在回答"
-                    q != null -> "继续查看"
-                    else -> "@ 问伙伴"
-                }, Modifier.widthIn(max = 112.dp).testTag("ask"), primary = true, enabled = !s.blocked) {
-                    if (host.ready() != null) ask(false)
+        val first = rememberLazyListState()
+        val second = rememberLazyListState()
+        val panel = rememberPanelState()
+        BoxWithConstraints(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
+            val rows = visibleRows(count, landscape, maxHeight >= if (expanded) 196.dp else 98.dp)
+            val tight = maxHeight < 150.dp
+            val wide = maxWidth >= 360.dp
+            val show = rows > 0 && (ime || alt) && !draft
+            val suggestions = s.suggestions
+            // Never scroll to the beginning for a suggestion. Keep the user's pinned keys anchored.
+            val pins = remember(tools, rows, suggestions) { tools.displayRows(rows, suggestions) }
+            val last = if (pins.second.isEmpty()) first else second
+            val lastKeys = pins.second.ifEmpty { pins.first }
+            val shortcuts: (KeyEvent) -> Boolean = handle@{ event ->
+                val e = event.nativeKeyEvent
+                if (!prefs.shortcuts || rows == 0 || draft || s.blocked || s.book !== m || !focused) return@handle false
+                val down = e.action == AndroidKey.ACTION_DOWN
+                if (e.keyCode == AndroidKey.KEYCODE_ALT_LEFT || e.keyCode == AndroidKey.KEYCODE_ALT_RIGHT) {
+                    alt = down
+                    return@handle false
                 }
-                Action(if (expanded) "收起" else "更多", Modifier.testTag("more"), primary = expanded, onClick = toggle)
+                if (!e.isAltPressed || e.isCtrlPressed || e.isMetaPressed || e.isShiftPressed || !show) return@handle false
+                val index = shortcutIndex(e.keyCode) ?: return@handle false
+                val id = last.numbered().getOrNull(index) ?: return@handle false
+                val item = lastKeys.firstOrNull { it.id == id } ?: return@handle false
+                if (down && e.repeatCount == 0) use(item)
+                true
             }
-            if (expanded) Box(Modifier.fillMaxWidth().heightIn(max = if (ime) 240.dp else 324.dp)
-                .padding(horizontal = 10.dp).testTag("tool-panel")) {
-                when (shelf) {
-                    Shelf.FIND -> FindBar(host, ::leaveForm)
-                    Shelf.DRAFT -> TemplateEditor(original, tools, ::leaveForm) { key ->
-                        if (save(tools.update(original, key))) leaveForm()
+            val handle by rememberUpdatedState(shortcuts)
+            val next by rememberUpdatedState({ !draft && host.next() })
+            DisposableEffect(s, host) {
+                val keys: (KeyEvent) -> Boolean = { handle(it) }
+                val advance: () -> Boolean = { next() }
+                s.toolShortcut = keys
+                s.templateNext = advance
+                onDispose {
+                    if (s.toolShortcut === keys) s.toolShortcut = null
+                    if (s.templateNext === advance) s.templateNext = null
+                    host.clearFields()
+                }
+            }
+            val numbers by remember(last) { derivedStateOf { last.numbered() } }
+            val buttons = ToolButtons(s, host, tools, ime, extend, ::use, ::pin)
+            val colors = MaterialTheme.colorScheme
+            Column(Modifier.fillMaxWidth()) {
+                HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = colors.outlineVariant)
+                Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (show) {
+                        buttons.Key(editing[Command.UNDO.ordinal], compact = true)
+                        Spacer(Modifier.width(1.dp).height(15.dp).background(colors.outlineVariant))
                     }
-                    else -> key(shelf) {
-                        val unit = if (shelf == Shelf.SYMBOLS) 49.dp else 76.dp
-                        val cell = unit * LocalDensity.current.fontScale.coerceAtLeast(1f)
-                        LazyVerticalGrid(GridCells.Adaptive(cell), verticalArrangement = Arrangement.spacedBy(5.dp),
-                            horizontalArrangement = Arrangement.spacedBy(5.dp), contentPadding = PaddingValues(bottom = 8.dp)) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.SpaceBetween) {
-                                    Shelf.entries.take(5).forEach { tab ->
-                                        Action(tab.label, Modifier.semantics { selected = tab == shelf }, primary = tab == shelf) { shelf = tab }
-                                    }
-                                }
-                            }
-                            when (shelf) {
-                                Shelf.TEMPLATES -> {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        Action("＋ 新建模板", Modifier.fillMaxWidth(), primary = true) {
-                                            if (host.ready() != null) { original = null; shelf = Shelf.DRAFT }
-                                        }
-                                    }
-                                    itemsIndexed(tools.templates, key = { _, item -> item.id }, span = { _, _ -> GridItemSpan(maxLineSpan) }) { index, item ->
-                                        TemplateRow(item, tools, index, { use(item) }, { pin(item) }, {
-                                            if (host.ready() != null) { original = item; shelf = Shelf.DRAFT }
-                                        }, { save(tools.remove(item)) }, { save(tools.move(item, it, inTemplates = true)) })
-                                    }
-                                }
-                                Shelf.PINS -> {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        Hint(if (s.prefs.strip) "长按工具可固定到首行，按下方顺序显示。" else "符号栏已关闭，可在设置中重新开启。")
-                                    }
-                                    itemsIndexed(tools.pins, key = { _, item -> item.id }, span = { _, _ -> GridItemSpan(maxLineSpan) }) { index, item ->
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(item.title, Modifier.weight(1f).padding(start = 8.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Action("前移", enabled = index > 0) { save(tools.move(item, -1)) }
-                                            Action("后移", enabled = index < tools.pins.lastIndex) { save(tools.move(item, 1)) }
-                                            Action("移除") { pin(item) }
-                                        }
-                                    }
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        Action("恢复默认固定项", Modifier.fillMaxWidth(), primary = true) { save(Toolbox(templates = tools.templates)) }
-                                    }
-                                }
-                                else -> {
-                                    val keys = when (shelf) {
-                                        Shelf.SYMBOLS -> punctuation
-                                        Shelf.MARKDOWN -> markdown
-                                        else -> editing
-                                    }
-                                    items(keys, key = { it.id }, span = {
-                                        GridItemSpan(if (it.command == Command.DRAG) (maxLineSpan - 1).coerceAtLeast(1) else 1)
-                                    }) { button(it) }
-                                    item(span = { GridItemSpan(maxLineSpan) }) { Hint("长按可固定到首行，或取消固定。") }
-                                }
-                            }
+                    if (host.filling && !draft) Action(stringResource(R.string.tool_next), Modifier.testTag("template-next"), primary = true) { host.next() }
+                    if (show && pins.first.isNotEmpty()) {
+                        Strip(first, pins.first, buttons, if (alt && first === last) numbers else emptyList(), Modifier.weight(1f))
+                    } else status(Modifier.weight(1f))
+                    val q = s.question?.takeUnless { it.stale }
+                    if (s.hasSelection && !draft) {
+                        Fixed(Mark.REWRITE, stringResource(R.string.tool_rewrite), "rewrite", enabled = !s.blocked) {
+                            if (host.ready() != null) ask(true)
                         }
+                    } else if (q != null && !draft) IconAction(Mark.CLOSE, stringResource(R.string.tool_cancel_ask), onClick = s::dismissQuestion)
+                    val askLabel = stringResource(when {
+                        q?.running == true -> R.string.tool_answering
+                        q != null -> R.string.tool_continue
+                        else -> R.string.tool_ask
+                    })
+                    Fixed(if (q == null) Mark.ASK else Mark.CONTINUE, askLabel, "ask", primary = true,
+                        enabled = !s.blocked && !draft, text = !show && wide && !host.filling) {
+                        if (host.ready() != null) ask(false)
+                    }
+                    Fixed(if (expanded) Mark.CLOSE else Mark.TOOLS, stringResource(if (expanded) R.string.tool_close else R.string.tool_more),
+                        "more", selected = expanded) {
+                        if (ime && !expanded && tight) visibility(false)
+                        toggle()
+                    }
+                }
+                if (show && pins.second.isNotEmpty()) Strip(second, pins.second, buttons, if (alt) numbers else emptyList(), Modifier.fillMaxWidth())
+                if (expanded) Box(Modifier.fillMaxWidth().heightIn(max = if (ime) 244.dp else 312.dp)
+                    .padding(horizontal = 8.dp).testTag("tool-panel")) {
+                    if (draft) TemplateEditor(original, tools, { draft = false }) { item ->
+                        val base = if (count == 2 && tools.split == null) tools.copy(split = tools.boundary) else tools
+                        if (save(base.update(original, item))) draft = false
+                    } else ToolPanel(panel, buttons, rows, count, { extend = !extend }, ::edit, ::save) {
+                        if (host.ready() != null) { s.toolsOpen = false; s.ask(false, quick = true) }
                     }
                 }
             }
@@ -202,30 +191,37 @@ private enum class Shelf(val label: String) {
     }
 }
 
-@Composable private fun Modifier.cursorDrag(step: (Boolean) -> Unit): Modifier {
-    val current by rememberUpdatedState(step)
-    val interval = with(LocalDensity.current) { 12.dp.toPx() }
-    val remainder = remember { mutableFloatStateOf(0f) }
-    return draggable(rememberDraggableState { pixels ->
-        remainder.floatValue += pixels
-        val count = (remainder.floatValue / interval).toInt()
-        remainder.floatValue -= count * interval
-        repeat(kotlin.math.abs(count)) { current(count > 0) }
-    }, Orientation.Horizontal, onDragStarted = { remainder.floatValue = 0f })
+@Composable private fun Strip(state: LazyListState, keys: List<ToolKey>, buttons: ToolButtons, numbers: List<Any>, modifier: Modifier) {
+    LazyRow(modifier.height(48.dp), state = state, contentPadding = PaddingValues(end = 10.dp)) {
+        items(keys, key = { it.id }, contentType = { it.id.first() }) { item ->
+            buttons.Key(item, compact = true, number = numbers.indexOf(item.id))
+        }
+    }
+}
+
+@Composable private fun Fixed(mark: Mark, label: String, tag: String, primary: Boolean = false, selected: Boolean = false,
+                              enabled: Boolean = true, text: Boolean = false, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val tint = when { !enabled -> colors.onSurface.copy(.35f); primary || selected -> colors.primary; else -> colors.onSurface }
+    Row(Modifier.testTag(tag).height(48.dp).widthIn(48.dp, 116.dp).clip(RoundedCornerShape(12.dp))
+        .then(if (selected) Modifier.background(colors.primary.copy(.09f)) else Modifier)
+        .semantics { if (!text) contentDescription = label; if (selected) this.selected = true }
+        .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+        Glyph(mark, tint)
+        if (text) Text(label, Modifier.padding(start = 5.dp, end = 6.dp), fontSize = 14.sp, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
 }
 
 @Composable private fun Status(s: Studio, modifier: Modifier) {
-    val status = when {
-        s.privatePaper -> "本篇私密"
-        else -> when (s.saving) {
-            SaveState.BLANK -> "新文稿"
-            SaveState.EDITED -> "编辑中"
-            SaveState.WRITING -> "保存中"
-            SaveState.SAVED -> "已存本机"
-            SaveState.FAILED -> "未保存"
-        }
+    val status = if (s.privatePaper) R.string.tool_private else when (s.saving) {
+        SaveState.BLANK -> R.string.tool_blank
+        SaveState.EDITED -> R.string.tool_edited
+        SaveState.WRITING -> R.string.tool_saving
+        SaveState.SAVED -> R.string.tool_saved
+        SaveState.FAILED -> R.string.tool_failed
     }
-    Text(status, modifier.padding(start = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
+    Text(stringResource(status), modifier.padding(start = 10.dp), color = MaterialTheme.colorScheme.onSurfaceVariant,
         fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
@@ -242,16 +238,4 @@ private enum class Shelf(val label: String) {
 
 @Composable internal fun Hint(text: String) {
     Text(text, Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-}
-
-@Composable private fun FindBar(host: ToolHost, close: () -> Unit) {
-    var query by remember { mutableStateOf(host.selectedQuery()) }
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
-        Field(query, "在本篇中查找", Modifier.testTag("find-text")) { query = it }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
-            Action("上一处", enabled = query.isNotEmpty()) { host.find(query, true) }
-            Action("下一处", primary = true, enabled = query.isNotEmpty()) { host.find(query, false) }
-            Action("结束查找", onClick = close)
-        }
-    }
 }

@@ -1,86 +1,89 @@
 package io.github.wboat.mean.next.tools
 
+import io.github.wboat.mean.next.R
+import io.github.wboat.mean.next.ui.Mark
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal enum class Command(val title: String) {
-    LEFT("左移"), RIGHT("右移"), EXTEND_LEFT("向左选"), EXTEND_RIGHT("向右选"),
-    LINE_START("段首"), LINE_END("段尾"), PARAGRAPH("选段"), ALL("全选"),
-    FIRST("文首"), LAST("文末"), COLLAPSE("取消选区"), FIND("查找"),
-    COPY("复制"), PASTE("粘贴"), UNDO("撤销"), REDO("重做"),
-    RAISE("上移段落"), LOWER("下移段落"), INDENT("缩进"), OUTDENT("减少缩进"),
-    FORMAT("整理缩进"), DELETE("删除段落"), DRAG("滑动光标"), KEYBOARD("键盘"),
+internal enum class Command(val title: Int) {
+    LEFT(R.string.tool_left), RIGHT(R.string.tool_right), EXTEND_LEFT(R.string.tool_extend_left), EXTEND_RIGHT(R.string.tool_extend_right),
+    LINE_START(R.string.tool_start), LINE_END(R.string.tool_end), PARAGRAPH(R.string.tool_paragraph), ALL(R.string.tool_all),
+    FIRST(R.string.tool_first), LAST(R.string.tool_last), COLLAPSE(R.string.tool_collapse), FIND(R.string.tool_find),
+    COPY(R.string.tool_copy), PASTE(R.string.tool_paste), UNDO(R.string.tool_undo), REDO(R.string.tool_redo),
+    RAISE(R.string.tool_raise), LOWER(R.string.tool_lower), INDENT(R.string.tool_indent), OUTDENT(R.string.tool_outdent),
+    FORMAT(R.string.tool_format), DELETE(R.string.tool_delete), DRAG(R.string.tool_drag), KEYBOARD(R.string.tool_keyboard),
 }
 
 /** IDs, rather than executable strings, identify commands. A template can only insert text. */
 internal data class ToolKey(
-    val id: String, val label: String, val title: String = label,
+    val id: String, val label: String, val title: Int? = null,
     val left: String = "", val right: String = "", val linePrefix: Boolean = false,
-    val command: Command? = null,
+    val command: Command? = null, val mark: Mark? = null, val wrap: Boolean = true,
 ) {
     val template get() = id.startsWith("t:")
+    val symbol get() = id.startsWith("s:")
 
     companion object {
-        fun template(name: String, left: String, right: String) = ToolKey("t:$name", name, left = left, right = right)
+        fun template(name: String, left: String, right: String, wrap: Boolean = true) =
+            ToolKey("t:$name", name, left = left, right = right, wrap = wrap)
     }
 }
 
-internal val editing = Command.entries.map { ToolKey("c:$it", it.title, command = it) }
+internal val editing = Command.entries.map { ToolKey("c:$it", it.name, it.title, command = it, mark = Mark.valueOf(it.name)) }
 
 internal val punctuation = buildList<ToolKey> {
-    fun symbol(text: String, title: String, pair: Boolean = false, label: String = text) {
-        add(ToolKey("s:$text", label, title, if (pair) text.take(1) else text, if (pair) text.drop(1) else ""))
+    fun symbol(text: String, title: Int, pair: Boolean = false) {
+        add(ToolKey("s:$text", text, title, if (pair) text.take(1) else text, if (pair) text.drop(1) else ""))
     }
-    symbol("“”", "双引号", true)
-    symbol("《》", "书名号", true)
-    symbol("——", "破折号")
-    symbol("……", "省略号")
-    symbol("「」", "直角引号", true)
-    symbol("（）", "圆括号", true)
-    symbol("‘’", "单引号", true)
-    symbol("『』", "双直角引号", true)
-    symbol("【】", "方头括号", true)
-    symbol("〈〉", "单书名号", true)
-    symbol("，", "逗号")
-    symbol("。", "句号")
-    symbol("、", "顿号")
-    symbol("？", "问号")
-    symbol("！", "感叹号")
-    symbol("：", "冒号")
-    symbol("；", "分号")
-    symbol("·", "间隔号")
-    symbol("#", "井号")
-    symbol("@", "插入 @")
-    symbol("()", "半角括号", true)
-    symbol("[]", "中括号", true)
-    symbol("{}", "花括号", true)
-    symbol("　", "全角空格", label = "空格")
-    symbol("\n", "换行", label = "换行")
+    symbol("“”", R.string.tool_quotes, true)
+    symbol("《》", R.string.tool_book, true)
+    symbol("——", R.string.tool_dash)
+    symbol("……", R.string.tool_ellipsis)
+    symbol("「」", R.string.tool_corner, true)
+    symbol("（）", R.string.tool_round, true)
+    symbol("‘’", R.string.tool_single, true)
+    symbol("『』", R.string.tool_double_corner, true)
+    symbol("【】", R.string.tool_square, true)
+    symbol("〈〉", R.string.tool_angle, true)
+    symbol("，", R.string.tool_comma)
+    symbol("。", R.string.tool_period)
+    symbol("、", R.string.tool_pause)
+    symbol("？", R.string.tool_question)
+    symbol("！", R.string.tool_exclamation)
+    symbol("：", R.string.tool_colon)
+    symbol("；", R.string.tool_semicolon)
+    symbol("·", R.string.tool_dot)
+    symbol("#", R.string.tool_hash)
+    symbol("@", R.string.tool_at)
+    symbol("()", R.string.tool_parens, true)
+    symbol("[]", R.string.tool_brackets, true)
+    symbol("{}", R.string.tool_braces, true)
+    symbol("　", R.string.tool_space)
+    symbol("\n", R.string.tool_break)
 }
 
 internal val markdown = buildList<ToolKey> {
-    fun prefix(title: String, value: String) = add(ToolKey("p:$value", title, left = value, linePrefix = true))
-    fun wrap(title: String, left: String, right: String = left) = add(ToolKey("m:$left", title, left = left, right = right))
-    prefix("# 标题", "# ")
-    prefix("## 二级", "## ")
-    prefix("### 三级", "### ")
-    prefix("引用", "> ")
-    wrap("加粗", "**")
-    wrap("斜体", "*")
-    wrap("删除线", "~~")
-    wrap("链接", "[", "]()")
-    prefix("列表", "- ")
-    prefix("编号", "1. ")
-    prefix("待办", "- [ ] ")
-    prefix("已完成", "- [x] ")
-    wrap("代码", "`")
-    wrap("代码块", "```\n", "\n```")
-    wrap("公式", "$")
-    wrap("脚注", "[^", "]")
+    fun prefix(title: Int, mark: Mark?, value: String) = add(ToolKey("p:$value", value, title, left = value, linePrefix = true, mark = mark))
+    fun wrap(title: Int, mark: Mark, left: String, right: String = left) = add(ToolKey("m:$left", left, title, left = left, right = right, mark = mark))
+    listOf(R.string.tool_h1, R.string.tool_h2, R.string.tool_h3, R.string.tool_h4, R.string.tool_h5, R.string.tool_h6)
+        .forEachIndexed { index, title -> prefix(title, null, "#".repeat(index + 1) + " ") }
+    prefix(R.string.tool_quote, Mark.QUOTE, "> ")
+    wrap(R.string.tool_bold, Mark.BOLD, "**")
+    wrap(R.string.tool_italic, Mark.ITALIC, "*")
+    wrap(R.string.tool_strike, Mark.STRIKE, "~~")
+    wrap(R.string.tool_link, Mark.LINK, "[", "]()")
+    prefix(R.string.tool_list, Mark.LIST, "- ")
+    prefix(R.string.tool_number, Mark.NUMBERED, "1. ")
+    prefix(R.string.tool_todo, Mark.TODO, "- [ ] ")
+    prefix(R.string.tool_done, Mark.DONE, "- [x] ")
+    wrap(R.string.tool_code, Mark.CODE, "`")
+    wrap(R.string.tool_block, Mark.CODE_BLOCK, "```\n", "\n```")
+    wrap(R.string.tool_formula, Mark.FORMULA, "$")
+    wrap(R.string.tool_footnote, Mark.FOOTNOTE, "[^", "]")
 }
 
 private val builtIns = (editing + punctuation + markdown).associateBy { it.id }
-private val defaultPins = punctuation.take(6) + editing.filter { it.command in listOf(Command.UNDO, Command.REDO, Command.LEFT, Command.RIGHT) }
+private val defaultPins = punctuation.take(6) + listOf(Command.REDO, Command.LEFT, Command.RIGHT, Command.DRAG, Command.PASTE).map { editing[it.ordinal] }
 
 internal const val MAX_KEYS = 64
 internal const val MAX_TEMPLATE = 4096
@@ -96,10 +99,41 @@ internal fun validTemplate(name: String, left: String, right: String): Boolean =
             }
         }
 
-internal data class Toolbox(val pins: List<ToolKey> = defaultPins, val templates: List<ToolKey> = emptyList()) {
+internal data class Toolbox(
+    val pins: List<ToolKey> = defaultPins, val templates: List<ToolKey> = emptyList(),
+    // Legacy configurations have no split. Balance those once, then keep row membership on edits.
+    val split: Int? = null,
+) {
+    val boundary get() = split ?: (pins.size + 1) / 2
+    fun row(second: Boolean) = if (second) pins.drop(boundary) else pins.take(boundary)
+
     fun strip(suggestions: List<String>) = (suggestions.mapNotNull { builtIns["s:$it"] } + pins).distinctBy { it.id }
 
-    fun toggle(key: ToolKey) = copy(pins = if (key in pins) pins - key else pins + key)
+    fun displayRows(rows: Int, suggestions: List<String>): Pair<List<ToolKey>, List<ToolKey>> {
+        if (rows == 0) return emptyList<ToolKey>() to emptyList()
+        val extra = suggestions.mapNotNull { builtIns["s:$it"] }.distinct().filterNot { it in pins }
+        val first = (if (rows == 2) row(false) else pins).filterNot { it.command == Command.UNDO }
+        val second = if (rows == 2) row(true).filterNot { it.command == Command.UNDO } else emptyList()
+        return (first + extra) to second
+    }
+
+    fun toggle(key: ToolKey): Toolbox {
+        val old = pins.indexOf(key)
+        return when {
+            old >= 0 -> copy(pins = pins - key, split = split?.let { if (old < it) it - 1 else it })
+            split == null -> copy(pins = pins + key)
+            else -> copy(pins = pins.toMutableList().apply { add(boundary, key) }, split = boundary + 1)
+        }
+    }
+
+    fun place(key: ToolKey, second: Boolean, index: Int): Toolbox {
+        if (key !in pins) return this
+        val firstRow = (row(false) - key).toMutableList()
+        val secondRow = (row(true) - key).toMutableList()
+        val dest = if (second) secondRow else firstRow
+        dest.add(index.coerceIn(0, dest.size), key)
+        return copy(pins = firstRow + secondRow, split = firstRow.size)
+    }
 
     fun move(key: ToolKey, step: Int, inTemplates: Boolean = false): Toolbox {
         val keys = if (inTemplates) templates else pins
@@ -111,23 +145,24 @@ internal data class Toolbox(val pins: List<ToolKey> = defaultPins, val templates
     }
 
     fun update(old: ToolKey?, key: ToolKey): Toolbox {
-        if (old == null) return copy(templates = templates + key, pins = if (pins.size < MAX_KEYS) pins + key else pins)
+        if (old == null) return (if (pins.size < MAX_KEYS) toggle(key) else this).copy(templates = templates + key)
         return copy(templates = templates.map { if (it == old) key else it }, pins = pins.map { if (it == old) key else it })
     }
 
-    fun remove(key: ToolKey) = copy(templates = templates - key, pins = pins - key)
+    fun remove(key: ToolKey) = (if (key in pins) toggle(key) else this).copy(templates = templates - key)
 
     fun encode(): String? {
-        if (pins.size > MAX_KEYS || templates.size > MAX_KEYS) return null
+        if (pins.size > MAX_KEYS || templates.size > MAX_KEYS || boundary !in 0..pins.size) return null
         val items = JSONArray()
         val known = builtIns.toMutableMap()
         for (key in templates) {
-            if (!validTemplate(key.label, key.left, key.right) || key != ToolKey.template(key.label, key.left, key.right) ||
+            if (!validTemplate(key.label, key.left, key.right) || key != ToolKey.template(key.label, key.left, key.right, key.wrap) ||
                 known.put(key.id, key) != null) return null
-            items.put(JSONArray().put(key.label).put(key.left).put(key.right))
+            items.put(JSONArray().put(key.label).put(key.left).put(key.right).also { if (!key.wrap) it.put(false) })
         }
         if (pins.any { known[it.id] != it } || pins.distinct().size != pins.size) return null
         return JSONObject().put("templates", items).put("pins", JSONArray(pins.map { it.id }))
+            .also { if (split != null) it.put("split", split) }
             .toString().takeIf { it.length <= 64_000 }
     }
 
@@ -142,11 +177,13 @@ internal data class Toolbox(val pins: List<ToolKey> = defaultPins, val templates
                 val known = builtIns.toMutableMap()
                 val templates = List(items.length()) { i ->
                     val row = items.getJSONArray(i)
-                    val key = ToolKey.template(row.get(0) as String, row.get(1) as String, row.get(2) as String)
+                    val key = ToolKey.template(row.get(0) as String, row.get(1) as String, row.get(2) as String, row.optBoolean(3, true))
                     require(validTemplate(key.label, key.left, key.right) && known.put(key.id, key) == null)
                     key
                 }
-                Toolbox(List(pinned.length()) { known[pinned.get(it) as String] }.filterNotNull().distinct(), templates)
+                val entries = List(pinned.length()) { known[pinned.get(it) as String] }
+                val first = root.optInt("split", -1).takeIf { it in 0..entries.size }
+                Toolbox(entries.filterNotNull().distinct(), templates, first?.let { entries.take(it).filterNotNull().distinct().size })
             }.getOrDefault(Toolbox())
         }
     }

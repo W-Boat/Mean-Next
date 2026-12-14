@@ -17,6 +17,12 @@ import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.BroadcastFrameClock
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.runtime.Recomposer
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.platform.ComposeView
@@ -31,6 +37,7 @@ import io.github.wboat.mean.next.store.Notebook
 import io.github.wboat.mean.next.store.Preferences
 import io.github.wboat.mean.next.text.InkRange
 import io.github.wboat.mean.next.text.Patch
+import io.github.wboat.mean.next.text.TextChange
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -258,7 +265,8 @@ class StudioTest {
         }
     }
 
-    private fun render(app: Studio = studio(), scene: Scene.() -> Unit) {
+    private fun render(app: Studio = studio(), fontScale: Float = 1f,
+                       content: @Composable (Studio) -> Unit = { App(it) }, scene: Scene.() -> Unit) {
         val activity = Robolectric.buildActivity(ComponentActivity::class.java).setup().visible()
         val frames = BroadcastFrameClock()
         var failure: Throwable? = null
@@ -282,7 +290,11 @@ class StudioTest {
             app.foreground(true)
             owner.launch { composer.runRecomposeAndApplyChanges() }
             host.setParentCompositionContext(composer)
-            host.setContent { NextTheme(app.prefs.dark, app.prefs.warm) { App(app) } }
+            host.setContent {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                    NextTheme(app.prefs.dark, app.prefs.warm) { content(app) }
+                }
+            }
             activity.get().setContentView(host)
             settle()
             Scene(app, host, ::settle).scene()
@@ -297,6 +309,198 @@ class StudioTest {
             owner.cancel()
             activity.pause().stop().destroy()
         }
+    }
+
+    @Test fun deskMenusAndReadModeDoNotWritePresentationIntoTheDraft() {
+        val original = "# 南站\n\n$passage\n\n## 到站\n\n> 七点出发\n\n- [x] 买票\n- [ ] 寄信\n\n`G102` **晚点**。"
+        render(handwritten(original, Preferences(motion = false))) {
+            native.setSelection(0)
+            native.restoreViewport(0, 0)
+            touch("本篇文稿")
+            node("desk-read")
+            draw("31-desk")
+            touch("desk-outline")
+            repeat(3) { settle() }
+            node("outline-list")
+            draw("32-outline")
+            touch("到站")
+            assertEquals(original.indexOf("## 到站"), app.book?.end)
+            app.returnToOrigin()
+            assertEquals(0, app.book?.end)
+            app.openDesk("read")
+            repeat(4) { settle() }
+            node("reading")
+            draw("33-reading")
+            app.closeDesk(); settle()
+            assertEquals(original, native.editableText.toString())
+            app.openDesk("type"); settle()
+            draw("34-format-choice")
+            touch("format-1")
+            assertFalse(app.markdown)
+            native.setSelection(0, 4)
+            app.openDesk("export")
+            draw("35-export-selection")
+            app.closeDesk(); app.openDesk("counts")
+            draw("36-word-count")
+            assertEquals(original, app.book?.snapshot())
+            app.background(); await { app.saving == SaveState.SAVED }
+            assertEquals(0, notebook().load(requireNotNull(app.book).id).format)
+        }
+    }
+
+    @Test fun findPreviewApplyUndoAndCompareHistory() {
+        val original = "南站的雨还没停。\n离南站还有七分钟。\n车票上印的是南站。"
+        render(handwritten(original, Preferences(motion = false))) {
+            native.setSelection(0, 2)
+            app.openDesk("find")
+            repeat(4) { settle() }
+            node("find-text")
+            node("find-count")
+            draw("37-find")
+            touch("find-replace")
+            val edit = node("replace-text").config[SemanticsActions.SetText].action
+            assertTrue(edit?.invoke(AnnotatedString("北站")) == true)
+            settle()
+            draw("38-replace")
+            touch("find-preview")
+            repeat(3) { settle() }
+            node("revision-preview")
+            draw("39-preview")
+            assertEquals(original, app.book?.snapshot())
+            touch("find-confirm")
+            await { !app.deskBusy }; settle()
+            val changed = original.replace("南站", "北站")
+            assertEquals(changed, native.editableText.toString())
+            applyPatch(requireNotNull(app.undo()))
+            assertEquals(original, native.editableText.toString())
+            applyPatch(requireNotNull(app.redo()))
+            assertEquals(changed, native.editableText.toString())
+            app.library(true); await { !app.blocked }
+            app.viewVersion(app.versions.first { it.reason == "批量修改前" }.key)
+            await { !app.blocked }; settle()
+            assertEquals(original, app.preview?.text)
+            assertEquals(changed, app.historyCurrent?.text)
+            node("history-diff")
+            draw("40-history-diff")
+        }
+    }
+
+    @Test fun pasteAndTypographyRespectSelectionAndUndo() {
+        render(handwritten(passage, Preferences(motion = false, warm = true, focus = 2, rules = 2, spaces = true))) {
+            native.setSelection(16)
+            draw("41-ruled-focus")
+            native.setSelection(3, 0)
+            assertTrue(app.pasteText("北站\n\n雨后"))
+            draw("42-paste")
+            app.closeDesk()
+            assertEquals(3, native.selectionStart)
+            assertEquals(0, native.selectionEnd)
+            assertEquals(passage, native.editableText.toString())
+            assertTrue(app.pasteText("北站\n\n雨后")); settle()
+            touch("paste-clean")
+            assertEquals("北站\n雨后" + passage.drop(3), native.editableText.toString())
+            applyPatch(requireNotNull(app.undo()))
+            assertEquals(passage, native.editableText.toString())
+            native.setSelection(0)
+            app.openDesk("format")
+            repeat(2) { settle() }
+            node("revision-format")
+            draw("43-typeset")
+            app.closeDesk(); settle()
+            touch("more"); touch("tool-tab-SYMBOLS")
+            draw("44-punctuation")
+            touch("tool-tab-PINS"); touch("tool-rows-2")
+            assertEquals(2, app.prefs.toolRows)
+            draw("45-pins")
+            touch("tool-tab-TEMPLATES"); touch("template-new")
+            node("template-name")
+            draw("46-template")
+        }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w720dp-h1024dp-port-xhdpi")
+    fun fullGlyphGalleryLightAndDark() {
+        render(content = { GlyphSheet() }) {
+            node("glyph-sheet"); node("glyph-PARTNER"); node("glyph-FOOTNOTE")
+            draw("47-glyphs")
+            app.savePrefs(app.prefs.copy(dark = true)); await { !app.blocked }
+            draw("48-glyphs-night")
+        }
+    }
+
+    @Test fun writeFailureKeepsTheOnlyCopyAndAllowsRetry() {
+        val unavailable = java.util.concurrent.atomic.AtomicBoolean(true)
+        val archive = Notebook(files.root) { if (unavailable.get()) throw java.io.IOException("storage unavailable") else secret }
+        val model = Studio(RuntimeEnvironment.getApplication(), archive)
+        render(model) {
+            native.editableText.append(passage)
+            app.flush(); await { app.saving == SaveState.FAILED }
+            settle(); node("另存全文"); node("重试保存"); node("复制全文")
+            draw("49-storage-failure")
+            assertEquals(passage, native.editableText.toString())
+            unavailable.set(false)
+            touch("重试保存"); await { app.saving == SaveState.SAVED }
+            assertEquals(passage, archive.load(requireNotNull(app.book).id).text)
+        }
+    }
+
+    @Test fun heldSelectionExposesFourActionsAndReleaseAtCenterCancels() {
+        render(handwritten(passage, Preferences(motion = false))) {
+            val layout = requireNotNull(native.layout)
+            val line = 3
+            val start = layout.getLineStart(line)
+            val end = layout.getLineVisibleEnd(line)
+            native.setSelection(start, end)
+            settle()
+            val x = (layout.getLineLeft(line) + layout.getLineRight(line)) / 2 + native.compoundPaddingLeft
+            val y = layout.getLineBaseline(line) + native.extendedPaddingTop - native.scrollY - native.textSize * .4f
+            val time = SystemClock.uptimeMillis()
+            fun event(action: Int) {
+                val e = MotionEvent.obtain(time, SystemClock.uptimeMillis(), action, x, y, 0)
+                try { assertTrue(native.dispatchTouchEvent(e)) } finally { e.recycle() }
+            }
+            draw("50-selection")
+            event(MotionEvent.ACTION_DOWN); elapse(android.view.ViewConfiguration.getLongPressTimeout() + 50L)
+            draw("51-four-actions")
+            event(MotionEvent.ACTION_UP)
+            assertNull(app.question)
+            assertEquals(passage, app.book?.snapshot())
+        }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w320dp-h600dp-port-xhdpi")
+    fun narrowLargeControlsAndInlineForm() {
+        render(handwritten(dialogue, Preferences(size = 22f, motion = false)), fontScale = 2f) {
+            touch("本篇文稿")
+            draw("52-double-size")
+            app.closeDesk(); settle()
+            native.setSelection(0, dialogue.length); native.requestRewrite()
+            instruction(); draw("53-large-instruction")
+        }
+    }
+
+    @Test fun stagedChangesRejectEditsWhileSavingTheirRecoveryPoint() {
+        val s = handwritten(passage)
+        s.openDesk("format")
+        s.commitChanges(listOf(TextChange(0, 1, "一")))
+        s.edit(0, 0, "新")
+        await { !s.deskBusy }
+        assertNotNull(s.deskError)
+        assertEquals("新$passage", s.book?.snapshot())
+        s.closeDesk()
+        s.openDesk("find")
+        s.commitChanges(listOf(TextChange(0, 1, "旧")))
+        s.foreground(false)
+        s.background(); await { s.saving == SaveState.SAVED }
+        assertEquals("新$passage", notebook().load(requireNotNull(s.book).id).text)
+    }
+
+    @Test fun copyAndExportCanApplyIndependentNonDestructiveRules() {
+        val value = "　　甲\n　乙\n\n丙\n"
+        assertSame(value, outputText(value, false, false))
+        assertEquals("甲\n乙\n\n丙\n", outputText(value, false, true))
+        assertEquals("　　甲\n\n　乙\n\n丙\n", outputText(value, true, false))
+        assertEquals("甲\n\n乙\n\n丙\n", outputText(value, true, true))
     }
 
     @Test fun renderWritingJourney() {

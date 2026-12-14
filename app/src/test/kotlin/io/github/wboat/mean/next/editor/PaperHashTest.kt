@@ -8,6 +8,7 @@ import android.text.Spanned
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import androidx.test.core.app.ApplicationProvider
+import io.github.wboat.mean.next.store.Preferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -26,6 +27,29 @@ class PaperHashTest {
     }
 
     private fun settle() = shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(400))
+
+    @Test fun markdownLineStartIsLiteralWhileFullWidthAndDirectedSelectionsCanAsk() {
+        val view = editor("春天。\n")
+        view.configureInput(Preferences(), markdown = true)
+        var requests = 0
+        view.hashRequested = { requests++ }
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        input.commitText("#", 1)
+        assertEquals("春天。\n#", view.text.toString())
+        settle()
+        assertEquals(0, requests)
+        view.load("春天。\n", 4, 4)
+        input.commitText("＃", 1)
+        settle()
+        view.load("春天。", 3, 3)
+        input.commitText("#", 1)
+        settle()
+        view.setSelection(2, 0)
+        input.commitText("#", 1)
+        settle()
+        assertEquals(3, requests)
+        assertEquals(2 to 0, view.selectionStart to view.selectionEnd)
+    }
 
     @Test fun quickAskLeavesNoDeltaOnEitherCommitOverloadOrPhysicalKeyboard() {
         val view = editor("你认为怎么样")

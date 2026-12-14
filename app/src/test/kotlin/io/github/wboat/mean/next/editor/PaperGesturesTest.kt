@@ -6,6 +6,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import androidx.test.core.app.ApplicationProvider
+import io.github.wboat.mean.next.store.Preferences
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -18,11 +19,20 @@ import org.robolectric.annotation.GraphicsMode
 import java.time.Duration
 
 class SelectionTargetsTest {
+    @Test fun narrowViewLeavesAllActionsToTheSystem() {
+        assertTrue(SelectionTargets(50f, 20f, 170f, 76f, 1f).items.isEmpty())
+    }
+
     @Test fun allLabelsRemainReachableNearCornersAndTheFingerIsNeverATarget() {
         for ((width, height) in listOf(340f to 480f, 270f to 180f, 480f to 110f)) {
             for (x in listOf(3f, width * .5f, width - 3f)) for (y in listOf(4f, height * .5f, height - 4f)) {
                 val layout = SelectionTargets(x, y, width, height, 1f)
-                assertEquals(listOf("改写", "提问", "续写", "复制"), layout.items.map { it.label })
+                assertEquals(listOf("改写", "续写", "提问", "复制"), layout.items.map { it.label })
+                assertEquals(listOf("rewrite", "continue", "ask", "copy"), layout.items.map { it.id })
+                val (up, right, down, left) = layout.items
+                if (height > 110f) {
+                    assertTrue(up.y < right.y && right.y < down.y && left.x < up.x && up.x < right.x)
+                } else assertTrue(layout.items.all { it.y == up.y })
                 assertNull(layout.hit(x, y))
                 assertNull(layout.hit(x - 12, y + 8))
                 assertNull(layout.hit(-1f, -1f))
@@ -81,8 +91,28 @@ class PaperGesturesTest {
         hold()
         assertTrue(actions.isEmpty())
         view.touch(MotionEvent.ACTION_UP, target.x, target.y)
-        assertEquals(listOf(target.label), actions)
+        assertEquals(listOf(target.id), actions)
         assertEquals(selection, view.selectionStart to view.selectionEnd)
+    }
+
+    @Test fun blankTapOptionAddsOnlyOneLineAndNeverAppliesToASwipe() {
+        val view = editor()
+        val original = view.text.toString()
+        view.keyboardSwipe = {}
+        fun tap() {
+            view.touch(MotionEvent.ACTION_DOWN, 170f, 350f)
+            view.touch(MotionEvent.ACTION_UP, 170f, 350f)
+        }
+        tap()
+        assertEquals(original.length, view.selectionEnd)
+        assertEquals(original, view.text.toString())
+        view.configureInput(Preferences(tapEnd = true), markdown = false)
+        view.touch(MotionEvent.ACTION_DOWN, 150f, 300f)
+        view.touch(MotionEvent.ACTION_MOVE, 150f, 230f)
+        view.touch(MotionEvent.ACTION_UP, 150f, 230f)
+        assertEquals(original, view.text.toString())
+        tap()
+        assertEquals(original + "\n", view.text.toString())
     }
 
     @Test fun swipeOnBlankPaperIsBidirectionalAndPreservesSelection() {

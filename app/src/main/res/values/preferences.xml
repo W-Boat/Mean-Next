@@ -1,0 +1,162 @@
+<resources>
+    <string name="pref_home">设置</string>
+    <string name="pref_writing">写作</string>
+    <string name="pref_paper">纸面排版</string>
+    <string name="pref_paper_summary">%1$s · %2$s · %3$d sp</string>
+    <string name="pref_input">键盘偏好</string>
+    <string name="pref_input_summary">快捷栏、成对符号与换行</string>
+    <string name="pref_focus_motion">专注与动效</string>
+    <string name="pref_focus_summary">突出当前行或段落，调整光标和滚动</string>
+    <string name="pref_output">字数与输出</string>
+    <string name="pref_output_summary">计数方式、复制与 TXT 导出</string>
+    <string name="pref_partner_group">伙伴与连接</string>
+    <string name="pref_questions">提问与连聊</string>
+    <string name="pref_at_short">\@ 提问</string>
+    <string name="pref_hash_short"># 发送</string>
+    <string name="pref_chat_summary">连聊停笔 %1$d 秒</string>
+    <string name="pref_companion">我的伙伴</string>
+    <string name="pref_connection">模型连接</string>
+    <string name="pref_style">偏好与文风</string>
+    <string name="pref_memory">本机记忆</string>
+    <string name="pref_privacy">隐私</string>
+    <string name="pref_offline">完全离线</string>
+    <string name="pref_offline_note">保存后暂停所有模型请求，保留连接信息。恢复联网后，自动短答需重新授权。</string>
+    <string name="pref_private">本篇私密</string>
+    <string name="pref_private_note">立即生效。暂停自动陪伴、连聊、学习和偏好共享。每次手动提问都要确认发送。</string>
+    <string name="pref_storage_note">文稿、历史、记忆和密钥加密保存在本机。卸载应用会删除这些数据，请提前导出需要保留的文稿。</string>
+    <string name="pref_alone_note">保存后停止判断和学习，关闭自动短答与偏好共享。下次打开仍保持独处，手动提问可选「仅发送这次」。</string>
+    <string name="pref_save">保存</string>
+    <string name="pref_saving">保存中</string>
+    <string name="pref_save_note">保存后，各页尚未生效的设置会一起更新。</string>
+
+    <string name="pref_connect_model">连接模型</string>
+    <string name="pref_back_question">返回提问</string>
+    <string name="pref_save_connection">保存连接</string>
+    <string name="pref_endpoint">服务地址</string>
+    <string name="pref_endpoint_note">填写兼容 OpenAI 的 HTTPS 地址，例如 %1$s。发送时会自动补上 chat/completions。</string>
+    <string name="pref_endpoint_error">请填写 HTTPS 地址，例如 %1$s。去掉查询参数和末尾的 /chat/completions。</string>
+    <string name="pref_model">模型名称</string>
+    <string name="pref_model_hint">填写服务商提供的模型 ID</string>
+    <string name="pref_key">API 密钥</string>
+    <string name="pref_key_hint">输入 API 密钥</string>
+    <string name="pref_key_replace">已保存，输入新密钥可替换</string>
+    <string name="pref_inline_connection_note">使用兼容 OpenAI 的服务。保存后返回提问，确认发送才会联网。</string>
+    <string name="pref_connection_note">保存连接不会发送文稿。自动短答和偏好共享需在「我的伙伴」单独授权。</string>
+
+    <string name="pref_sample">雨停了，檐下还在滴水。\n\u3000我听见**鸟鸣**。</string>
+    <string name="pref_preview">排版预览，%1$s</string>
+    <string name="pref_type">正文</string>
+    <string name="pref_size">字号</string>
+    <string name="pref_sp">%1$d sp</string>
+    <string name="pref_spacing">行高</string>
+    <string-array name="pref_line_heights">
+        <item>1.5 倍</item><item>1.75 倍</item><item>2 倍</item>
+    </string-array>
+    <string name="pref_gap">段间距</string>
+    <string name="pref_gap_paused">使用稿纸横线时暂停段间距。关闭横线后恢复为 %1$d dp。</string>
+    <string name="pref_margin">左右留白</string>
+    <string name="pref_auto">自动</string>
+    <string name="pref_dp_unit">dp</string>
+    <string name="pref_dp">%1$d dp</string>
+    <string name="pref_serif">宋体</string>
+    <string name="pref_system_font">系统字体</string>
+    <string name="pref_markdown">默认使用 Markdown 排版</string>
+    <string name="pref_markdown_note">即时显示标题、粗体等样式，保留原始标记。单独指定格式的文稿不受影响。</string>
+    <string name="pref_paper_ink">纸色与标记</string>
+    <string name="pref_night">深色</string>
+    <string name="pref_white">白纸</string>
+    <string name="pref_dark">深色模式</string>
+    <string name="pref_warm">暖纸</string>
+    <string name="pref_rules">稿纸横线</string>
+    <string-array name="pref_rule_styles">
+        <item>关闭</item><item>实线</item><item>虚线</item>
+    </string-array>
+    <string name="pref_rule_alpha">横线浓度</string>
+    <string name="pref_rule_shift">横线下移</string>
+    <string name="pref_percent">%1$d%%</string>
+    <string name="pref_spaces">显示空白符</string>
+    <string name="pref_spaces_note">标出半角空格、全角空格和制表符，正文保持原样。</string>
+    <string name="pref_ai">给 AI 文字加下划线</string>
+    <string name="pref_ai_note">在蓝字下方加线，方便分辨已写入正文的 AI 文字。</string>
+    <string name="pref_decrease">减小%1$s</string>
+    <string name="pref_increase">增大%1$s</string>
+
+    <string name="pref_tools">键盘快捷栏</string>
+    <string name="pref_rows">显示行数</string>
+    <string-array name="pref_row_choices">
+        <item>关闭</item><item>单排</item><item>双排</item>
+    </string-array>
+    <string name="pref_shortcuts">外接键盘快捷键</string>
+    <string name="pref_shortcuts_note">按住 Alt 查看末排工具的编号，按对应数字键执行。</string>
+    <string name="pref_shortcuts_off">开启快捷栏后，才能用 Alt 和数字键调用工具。</string>
+    <string name="pref_symbols">中文符号</string>
+    <string name="pref_pairs">成对补全</string>
+    <string name="pref_pairs_note">输入左引号、括号或书名号时补上另一半。有选文时包住选文。</string>
+    <string name="pref_erase_pairs">成对删除</string>
+    <string name="pref_erase_pairs_note">在一对空符号中间退格，同时删掉两侧符号。</string>
+    <string name="pref_exit_quotes">回车跳出引号</string>
+    <string name="pref_exit_quotes_note">写完对白，在段末右引号前按回车，从引号外换行。</string>
+    <string name="pref_newline">换行</string>
+    <string name="pref_indent">新段缩进</string>
+    <string-array name="pref_indent_choices">
+        <item>关闭</item><item>沿用上段</item><item>两个全角空格</item>
+    </string-array>
+    <string name="pref_comma">回车时将逗号改为句号</string>
+    <string-array name="pref_comma_choices">
+        <item>关闭</item><item>智能</item><item>总是</item>
+    </string-array>
+    <string name="pref_comma_note">只处理段末的中文逗号。智能模式还会检查本段是否有汉字。</string>
+    <string name="pref_list">纯文本自动续列表</string>
+    <string name="pref_list_note">回车延续项目符号或编号，在空项目上回车结束列表。Markdown 默认续列表。</string>
+    <string name="pref_blank">段落之间空一行</string>
+    <string name="pref_blank_note">在普通段落末尾按回车，额外插入一个空行。</string>
+    <string name="pref_tap_end">轻点文末空白另起一行</string>
+    <string name="pref_tap_end_note">关闭时，轻点正文下方的空白只把光标移到文末。</string>
+
+    <string name="pref_focus">专注范围</string>
+    <string-array name="pref_focus_choices">
+        <item>关闭</item><item>当前行</item><item>当前段</item>
+    </string-array>
+    <string name="pref_centered">当前行居中</string>
+    <string name="pref_centered_note">滚动时尽量让正在写的这一行靠近屏幕中央。</string>
+    <string name="pref_motion_group">动效</string>
+    <string name="pref_motion">开启动效</string>
+    <string name="pref_motion_note">控制页面切换、按压、光标和滚动动画。系统关闭动画时也会停用。</string>
+    <string name="pref_breathe">光标呼吸</string>
+    <string name="pref_breathe_note">停笔时，光标缓缓明灭。</string>
+    <string name="pref_smooth">平滑滚动</string>
+    <string name="pref_smooth_note">纸面跟随光标移动时平滑过渡。</string>
+    <string name="pref_elastic">边缘回弹</string>
+    <string name="pref_elastic_note">拖到文稿开头或末尾，松手后轻微回弹。</string>
+
+    <string name="pref_statistics">字数统计</string>
+    <string name="pref_count">显示字数</string>
+    <string name="pref_count_note">空格和换行不计入字数。</string>
+    <string name="pref_punctuation">计入标点</string>
+    <string name="pref_words">英文按单词计数</string>
+    <string name="pref_words_note">连续的英文字母算一个字，关闭时逐个字母计数。</string>
+    <string name="pref_copy">复制</string>
+    <string name="pref_copy_gap">复制时段间空一行</string>
+    <string name="pref_copy_trim">复制时去掉段首缩进</string>
+    <string name="pref_export">TXT 导出</string>
+    <string name="pref_export_gap">导出时段间空一行</string>
+    <string name="pref_export_trim">导出时去掉段首缩进</string>
+    <string name="pref_add_gap_note">只在相邻的两个非空行之间补一个空行。</string>
+    <string name="pref_output_note">以上处理只作用于输出副本，原稿和 Markdown 导出保留原样。</string>
+
+    <string name="pref_question_symbols">唤起方式</string>
+    <string name="pref_at">把 @ 当普通字符</string>
+    <string name="pref_at_note">开启后，键入 @ 只写入正文。</string>
+    <string name="pref_hash">把 # 当普通字符</string>
+    <string name="pref_hash_plain">键入 # 或 ＃ 只写入正文。</string>
+    <string name="pref_hash_send">单独键入 # 或 ＃ 就会发送选文。没有选文时，发送光标前紧邻的句子或最后一段短语，无需句末标点。请求可能产生费用。</string>
+    <string name="pref_question_keys">提问速记</string>
+    <string name="pref_at_help">在行首输入 @ 提问，输入 \\@ 保留符号。邮箱和粘贴的文字不会唤出伙伴。</string>
+    <string name="pref_question_examples">\@+ 续写　\@@ 仿写　\@! 反驳　\@~ 陪伴</string>
+    <string name="pref_question_limits">\@? 和 @/ 目前不能联网查证或执行任务，可改为讨论。</string>
+    <string name="pref_chat">蓝字与连聊</string>
+    <string name="pref_chat_note">轻触蓝字开启连聊。写完下一段，停笔后自动发送。继续输入会重新计时，也可以暂停倒计时。</string>
+    <string name="pref_seconds">秒</string>
+    <string name="pref_delay">连聊停笔多久后发送</string>
+    <string name="pref_chat_actions">右滑蓝字写入正文，左滑放弃这段。独处或本篇私密时，每次发送都要确认。</string>
+</resources>

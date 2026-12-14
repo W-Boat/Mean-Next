@@ -3,11 +3,25 @@ package io.github.wboat.mean.next.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextDecoration
 import io.github.wboat.mean.next.store.Draft
+import io.github.wboat.mean.next.store.Head
 import io.github.wboat.mean.next.text.InkRange
 import org.junit.Assert.*
 import org.junit.Test
 
 class SelectionTest {
+    @Test fun searchCombinesWithFiltersAndKeepsHiddenChecksInExportOrder() {
+        val all = listOf(Head("b", "星空", "夜色", 3L), Head("c", "同名", "rain", 2L), Head("a", "同名", "Rain", 1L))
+        val privateIds = setOf("a", "b")
+        assertSame(all, all.matchingDrafts("", DraftFilter.ALL, privateIds, null))
+        val found = all.matchingDrafts("RAIN", DraftFilter.PRIVATE, privateIds, "c")
+        assertEquals(listOf(all.last()), found)
+        assertEquals(listOf(all[1]), all.matchingDrafts("同名", DraftFilter.CURRENT, privateIds, "c"))
+        assertTrue(all.matchingDrafts("", DraftFilter.CURRENT, privateIds, null).isEmpty())
+        val selected = DraftSelection().include(setOf("c")).invert(found.mapTo(hashSetOf()) { it.id })
+        val request = requireNotNull(selected.beginExport(SelectionMode.TXT, all.map { it.id }))
+        assertEquals(listOf("c", "a"), request.exportIds(SelectionMode.TXT, setOf("a", "b", "c")))
+    }
+
     @Test fun longPressStartsSelectionAndRemovingTheLastCheckKeepsTheToolbar() {
         val initial = DraftSelection()
         assertFalse(initial.active)
@@ -73,6 +87,9 @@ class SelectionTest {
         assertEquals(0 to 2, second.spanStyles.single().let { it.start to it.end })
         assertEquals(Color.Blue, second.spanStyles.single().item.color)
         assertEquals(TextDecoration.Underline, first.spanStyles.single().item.textDecoration)
+        val unlined = previewText(draft, 0 until 3, Color.Blue, underline = false)
+        assertEquals(Color.Blue, unlined.spanStyles.single().item.color)
+        assertNull(unlined.spanStyles.single().item.textDecoration)
         assertTrue(previewText(draft, 5 until 6, Color.Blue).spanStyles.isEmpty())
     }
 }

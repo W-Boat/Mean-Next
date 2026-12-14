@@ -1,6 +1,7 @@
 package io.github.wboat.mean.next.editor
 
 import android.annotation.SuppressLint
+import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
@@ -34,7 +35,9 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import androidx.core.view.doOnPreDraw
 import io.github.wboat.mean.next.R
+import io.github.wboat.mean.next.markup.PaperDecoration
 import io.github.wboat.mean.next.markup.PaperMarkup
+import io.github.wboat.mean.next.store.Preferences
 import io.github.wboat.mean.next.text.InkRange
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -65,11 +68,24 @@ class PaperEdit(context: Context) : EditText(context) {
     var manualInput: (Boolean) -> Unit = {}
     var onAnchor: (Float, Float, Float) -> Unit = { _, _, _ -> }
     var onScrollStart: () -> Unit = {}
+    var applyInput: (at: Int, until: Int, value: String, a: Int, b: Int) -> Boolean = { at, until, value, a, b ->
+        nativeEdit(InputSource.EXTERNAL) {
+            editableText.replace(at, until, value)
+            selectRange(a, b)
+            true
+        }
+    }
+    var onPaste: (String) -> Boolean = { false }
+    var onCopy: () -> Boolean = { false }
+    var onCut: () -> Boolean = { false }
+    var templateNext: () -> Boolean = { false }
 
-    val composing: Boolean
+    private val hasComposingSpan: Boolean
         get() = BaseInputConnection.getComposingSpanStart(editableText) >= 0
+    val composing: Boolean get() = reportedComposition || hasComposingSpan
 
     private val caret = PaperCaret(this)
+    internal val decoration = PaperDecoration(this)
     private val gestures = PaperGestures(this)
     private var selectionTools: ActionMode? = null
     private val gaps = ParagraphGaps()
@@ -82,14 +98,17 @@ class PaperEdit(context: Context) : EditText(context) {
     private var tailSpace = 0
     private var spacing = false
     private val wakeContext = WakeContext()
+    private val rules = InputRules(wakeContext)
+    internal fun configureInput(p: Preferences, markdown: Boolean) = rules.configure(p, markdown)
+    private var inputDepth = 0
+    private var batchChanged = false
     private val main = Handler(Looper.getMainLooper())
     private var pendingHash: Char? = null
     private var hashStart = -1
     private var hashEnd = -1
     private var handoffUntil = 0L
     private val resolveHash = Runnable {
-        if (literalHash || hashRequested === noWake) flushHash()
-        else if (takeHash() != null) wake(hashRequested)
+        if (inputDepth == 0) resolveCommand()
     }
     private var source = InputSource.EXTERNAL
     private var editing = false
@@ -126,7 +145,7 @@ class PaperEdit(context: Context) : EditText(context) {
         }
 
         override fun onSpanRemoved(text: Spannable, what: Any, start: Int, end: Int) {
-            if (listening && reportedComposition && !composing) {
+            if (listening && reportedComposition && !hasComposingSpan) {
                 removeCallbacks(checkComposition)
                 post(checkComposition)
             }
@@ -158,6 +177,7 @@ class PaperEdit(context: Context) : EditText(context) {
         addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence, start: Int, count: Int, after: Int) {
                 changingText = true
+                gaps.before(s, start, count)
                 removedBreak = listening && count > 0 && TextUtils.indexOf(s, '\n', start, start + count) >= 0
             }
             override fun onTextChanged(s: CharSequence, start: Int, before: Int, count: Int) = Unit
@@ -176,11 +196,41 @@ class PaperEdit(context: Context) : EditText(context) {
 
     private fun reportComposition() {
         if (!listening) return
-        val current = composing
+        val current = hasComposingSpan
         if (reportedComposition == current) return
+        if (!current && (editing || inputDepth > 0)) return
         reportedComposition = current
-        if (!current) removeCallbacks(checkComposition)
+        if (current) handoffUntil = 0L else removeCallbacks(checkComposition)
         compositionChanged(current)
+    }
+
+    internal fun beginInputBatch() {
+        if (inputDepth++ == 0) batchChanged = false
+    }
+
+    internal fun endInputBatch() {
+        if (inputDepth == 0 || --inputDepth != 0) return
+        reportComposition()
+        if (listening && !editing) reportSelection(selectionStart, selectionEnd, false)
+        if (pendingHash == '@' || pendingHash == '\n') resolveCommand()
+        else if (pendingHash != null && !main.hasCallbacks(resolveHash)) main.post(resolveHash)
+    }
+
+    internal fun cancelHandoff() {
+        handoffUntil = 0L
+        flushHash()
+    }
+
+    private fun resolveCommand() {
+        if (pendingHash == '\n') {
+            if (takeHash() == null) return
+            if (handoffUntil <= SystemClock.uptimeMillis() || !handoffText("\n")) insertLiteral('\n')
+            handoffUntil = 0L
+        } else if (pendingHash == '@') {
+            if (literalAt || wakeRequested === noWake) flushHash()
+            else if (takeHash() != null) wake(wakeRequested)
+        } else if (literalHash || hashRequested === noWake) flushHash()
+        else if (takeHash() != null) wake(hashRequested)
     }
 
     override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
@@ -190,10 +240,50 @@ class PaperEdit(context: Context) : EditText(context) {
 
     fun allowsCompanion(): Boolean = wakeContext.isProse(editableText, selectionEnd)
 
+    private fun applyChange(change: InputChange?): Boolean {
+        change ?: return false
+        if (change.at == change.until && change.value.isEmpty()) {
+            selectRange(change.a, change.b)
+            return true
+        }
+        return applyInput(change.at, change.until, change.value, change.a, change.b)
+    }
+
+    internal fun backspace(): Boolean {
+        if (cancelHash()) return true
+        if (!listening || composing || hasSelection()) return false
+        val change = rules.erase(editableText, selectionEnd) ?: return false
+        if (applyChange(change)) return true
+        // A host may reject formatting while an inline answer is visible. Never let a
+        // UTF-16 backspace split a grapheme even when that answer is being dismissed.
+        if (change.until != selectionEnd || change.until - change.at <= 1 ||
+            editableText[change.at].isWhitespace()) return false
+        return nativeEdit(InputSource.DELETE) {
+            editableText.delete(change.at, change.until)
+            setSelection(change.at)
+            true
+        }
+    }
+
+    internal fun tapBelow() {
+        if (!listening || composing || !isEnabled) return
+        val at = length()
+        setSelection(at)
+        if (rules.tapEnd && at > 0) applyChange(InputChange(at, at, "\n"))
+    }
+
     /** Only a standalone committed key can start a command. Subsequent keys win against a pending #. */
     internal fun interceptCommit(text: CharSequence, direct: Boolean, ime: Boolean = true): Boolean {
-        if (flushHash() || !listening || composing || !direct || text.isEmpty()) return false
-        if (ime && handoffUntil > SystemClock.uptimeMillis() && handoffText(text.toString())) return true
+        if (flushHash() || !listening || composing || !direct || text.isEmpty() || inputDepth > 0 && batchChanged) return false
+        if (ime && handoffUntil > SystemClock.uptimeMillis()) {
+            if (inputDepth > 0 && text.length == 1 && text[0] == '\n') {
+                hashStart = selectionStart
+                hashEnd = selectionEnd
+                pendingHash = '\n'
+                return true
+            }
+            if (handoffText(text.toString())) return true
+        }
         handoffUntil = 0L
         if (text.length != 1) return false
         when (val key = text[0]) {
@@ -201,11 +291,15 @@ class PaperEdit(context: Context) : EditText(context) {
                 if (literalAt || wakeRequested === noWake ||
                     !wakeContext.canWake(editableText, selectionStart, selectionEnd)
                 ) return false
-                wake(wakeRequested)
+                if (inputDepth == 0) wake(wakeRequested) else {
+                    hashStart = selectionStart
+                    hashEnd = selectionEnd
+                    pendingHash = key
+                }
             }
             '#', '＃' -> {
                 if (literalHash || hashRequested === noWake ||
-                    !wakeContext.canAsk(editableText, selectionStart, selectionEnd)
+                    !wakeContext.canAsk(editableText, selectionStart, selectionEnd, rules.markdown, key)
                 ) return false
                 hashStart = selectionStart
                 hashEnd = selectionEnd
@@ -213,7 +307,9 @@ class PaperEdit(context: Context) : EditText(context) {
                 val atLineStart = hashStart == hashEnd && editableText.getOrNull(hashStart - 1) == '\n'
                 main.postDelayed(resolveHash, if (atLineStart) 320L else 220L)
             }
-            else -> return false
+            '\t' -> return templateNext()
+            '\n' -> return templateNext() || applyChange(rules.type(editableText, selectionStart, selectionEnd, key))
+            else -> return applyChange(rules.type(editableText, selectionStart, selectionEnd, key))
         }
         return true
     }
@@ -232,19 +328,21 @@ class PaperEdit(context: Context) : EditText(context) {
 
     internal fun flushHash(): Boolean {
         val key = takeHash() ?: return false
-        return insertLiteralHash(key == '＃')
+        return insertLiteral(key)
     }
 
     // Backspace during recognition cancels only the command, including on a reversed selection.
     internal fun cancelHash() = takeHash() != null
 
-    fun insertLiteralHash(fullWidth: Boolean = false): Boolean {
+    fun insertLiteralHash(fullWidth: Boolean = false): Boolean = insertLiteral(if (fullWidth) '＃' else '#')
+
+    private fun insertLiteral(key: Char): Boolean {
         if (!listening || composing || selectionStart < 0 || selectionEnd < 0) return false
         takeHash()
         val from = minOf(selectionStart, selectionEnd)
         val to = maxOf(selectionStart, selectionEnd)
         return nativeEdit(InputSource.TYPING) {
-            editableText.replace(from, to, if (fullWidth) "＃" else "#")
+            editableText.replace(from, to, key.toString())
             setSelection(from + 1)
             true
         }
@@ -252,6 +350,7 @@ class PaperEdit(context: Context) : EditText(context) {
 
     internal fun nativeEdit(kind: InputSource, edit: () -> Boolean): Boolean {
         if (!editing) flushHash()
+        if (kind == InputSource.PREEDIT) handoffUntil = 0L
         val previous = source
         val nested = editing
         source = kind
@@ -259,9 +358,9 @@ class PaperEdit(context: Context) : EditText(context) {
         try {
             return edit()
         } finally {
-            reportComposition()
             source = previous
             editing = nested
+            reportComposition()
             // BaseInputConnection may first move to the end of a replacement range. Keep
             // the original directed selection until changed() has captured the undo state.
             if (!nested && listening) reportSelection(selectionStart, selectionEnd, moved = false)
@@ -276,6 +375,7 @@ class PaperEdit(context: Context) : EditText(context) {
     override fun onTextChanged(text: CharSequence, start: Int, before: Int, count: Int) {
         super.onTextChanged(text, start, before, count)
         if (!listening) return
+        if (inputDepth != 0) batchChanged = true
         gestures.cancel()
         takeHash()
         handoffUntil = 0L
@@ -284,7 +384,7 @@ class PaperEdit(context: Context) : EditText(context) {
         gaps.update(editableText, start, count)
         if (composing) reportComposition()
         val added = TextUtils.substring(text, start, start + count)
-        val separate = source == InputSource.EXTERNAL || removedBreak || '\n' in added
+        val separate = !composing && (source == InputSource.EXTERNAL || removedBreak || '\n' in added)
         if (separate) boundary()
         // Some IMEs confirm a word by removing its span with no further delta. The
         // host gates sensing on compositionChanged(false), independently of provenance.
@@ -302,18 +402,20 @@ class PaperEdit(context: Context) : EditText(context) {
     }
 
     private fun reportSelection(start: Int, end: Int, moved: Boolean) {
-        if (start < 0 || end < 0) return
+        if (start < 0 || end < 0 || inputDepth > 0) return
         if (pendingSelection || start != knownStart || end != knownEnd) {
             if (moved && !pendingSelection && !composing && !reportedComposition) boundary()
             pendingSelection = false
             knownStart = start
             knownEnd = end
             selected(start, end)
+            if (start == end) decoration.requestFollow()
         }
         refreshAnchor()
     }
 
     fun load(value: String, start: Int, end: Int) {
+        decoration.reset()
         caret.reset()
         pendingViewport = null
         wakeContext.invalidate(0)
@@ -350,6 +452,7 @@ class PaperEdit(context: Context) : EditText(context) {
             }
         }
         if (overlaps && isFocused) context.getSystemService(InputMethodManager::class.java)?.restartInput(this)
+        if (selectStart == selectEnd) decoration.requestFollow()
     }
 
     private inline fun silently(block: () -> Unit) {
@@ -442,6 +545,7 @@ class PaperEdit(context: Context) : EditText(context) {
     }
 
     fun restoreViewport(first: Int, offset: Int) {
+        decoration.reset()
         val target = first.coerceIn(0, length()) to offset.coerceAtLeast(0)
         pendingViewport = target
         if (!isLayoutRequested && layout != null && height > 0) applyViewport(target)
@@ -463,6 +567,9 @@ class PaperEdit(context: Context) : EditText(context) {
         val limit = (lines.height + extendedPaddingTop + extendedPaddingBottom - height).coerceAtLeast(0)
         scrollTo(scrollX, minOf(top + offset, limit))
     }
+
+    override fun bringPointIntoView(offset: Int): Boolean =
+        if (listening && pendingViewport == null && decoration.follow(offset)) true else super.bringPointIntoView(offset)
 
     private fun refreshAnchor() {
         if (!listening || changingText || editing || spacing || pendingViewport != null) return
@@ -510,7 +617,9 @@ class PaperEdit(context: Context) : EditText(context) {
             MotionEvent.ACTION_MOVE -> if (abs(event.y - downY) > touchSlop) dragging = true
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> dragging = false
         }
-        return gestures.consume(event) || passToEditor(event)
+        val consumed = gestures.consume(event)
+        decoration.touch(event, consumed)
+        return consumed || passToEditor(event)
     }
 
     internal fun passToEditor(event: MotionEvent) = super.onTouchEvent(event)
@@ -532,6 +641,7 @@ class PaperEdit(context: Context) : EditText(context) {
             caret.reset()
         }
         caret.style(ink, paper, breathe, motion)
+        decoration.paper(paper)
         gestures.menu.style(paper, accent, motion)
     }
 
@@ -542,13 +652,19 @@ class PaperEdit(context: Context) : EditText(context) {
         post(showKeyboard)
     }
 
+    fun cancelKeyboard() {
+        pendingKeyboard = false
+        removeCallbacks(showKeyboard)
+    }
+
     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
         super.onWindowFocusChanged(hasWindowFocus)
         if (!listening) return
         caret.reset()
         if (!hasWindowFocus) {
             gestures.cancel()
-            flushHash()
+            cancelKeyboard()
+            cancelHandoff()
         }
         if (hasWindowFocus && pendingKeyboard) post(showKeyboard)
     }
@@ -558,8 +674,8 @@ class PaperEdit(context: Context) : EditText(context) {
         if (!listening) return
         if (!focused) {
             gestures.cancel()
-            pendingKeyboard = false
-            flushHash()
+            cancelKeyboard()
+            cancelHandoff()
         }
         caret.reset()
     }
@@ -570,11 +686,11 @@ class PaperEdit(context: Context) : EditText(context) {
     }
 
     override fun onDetachedFromWindow() {
+        decoration.reset()
         gestures.cancel()
         takeHash()
         handoffUntil = 0L
-        pendingKeyboard = false
-        removeCallbacks(showKeyboard)
+        cancelKeyboard()
         caret.reset()
         super.onDetachedFromWindow()
         removeCallbacks(checkComposition)
@@ -582,40 +698,59 @@ class PaperEdit(context: Context) : EditText(context) {
     }
 
     override fun onDraw(canvas: Canvas) {
+        decoration.before(canvas)
         super.onDraw(canvas)
+        decoration.after(canvas)
         caret.draw(canvas)
         gestures.menu.draw(canvas)
     }
 
-    override fun onTextContextMenuItem(id: Int): Boolean = when (id) {
-        android.R.id.undo -> {
-            undoRequested()
-            true
+    override fun onTextContextMenuItem(id: Int): Boolean {
+        if (!listening) return super.onTextContextMenuItem(id)
+        cancelHandoff()
+        when (id) {
+            android.R.id.undo -> if (!composing) undoRequested()
+            android.R.id.redo -> if (!composing) redoRequested()
+            android.R.id.copy -> return !hasSelection() || onCopy() || super.onTextContextMenuItem(id)
+            android.R.id.paste, android.R.id.pasteAsPlainText -> {
+                if (composing) return true
+                val clip = context.getSystemService(ClipboardManager::class.java)?.primaryClip
+                if (clip != null && clip.itemCount > 0) {
+                    val value = (0 until clip.itemCount).mapNotNull { clip.getItemAt(it).text }.joinToString("\n")
+                    if (value.isNotEmpty() && onPaste(value)) return true
+                }
+                return nativeEdit(InputSource.EXTERNAL) { super.onTextContextMenuItem(id) }
+            }
+            android.R.id.cut -> return composing || onCut() || nativeEdit(InputSource.EXTERNAL) { super.onTextContextMenuItem(id) }
+            else -> return super.onTextContextMenuItem(id)
         }
-        android.R.id.redo -> {
-            redoRequested()
-            true
-        }
-        android.R.id.paste, android.R.id.pasteAsPlainText, android.R.id.cut ->
-            nativeEdit(InputSource.EXTERNAL) { super.onTextContextMenuItem(id) }
-        else -> super.onTextContextMenuItem(id)
+        return true
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (keyCode == KeyEvent.KEYCODE_DEL && event.hasNoModifiers() && cancelHash()) return true
+        if (keyCode == KeyEvent.KEYCODE_DEL && event.hasNoModifiers() && backspace()) return true
         val continued = !KeyEvent.isModifierKey(keyCode) && flushHash()
         if (paperShortcut(keyCode, event)) return true
         val symbol = event.unicodeChar
         val at = symbol == '@'.code || keyCode == KeyEvent.KEYCODE_AT && event.hasNoModifiers()
         val hash = symbol == '#'.code || symbol == '＃'.code || keyCode == KeyEvent.KEYCODE_POUND && event.hasNoModifiers()
-        if (!continued && (at || hash) && event.repeatCount == 0 && !event.isCtrlPressed && !event.isMetaPressed) {
-            val key = if (at) "@" else if (symbol == '＃'.code) "＃" else "#"
-            if (interceptCommit(key, direct = true, ime = false)) return true
+        val enter = keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER
+        if (!continued && !event.isCtrlPressed && !event.isMetaPressed && !event.isAltPressed) {
+            val key = when {
+                (at || hash) && event.repeatCount > 0 -> null
+                at -> '@'
+                hash -> if (symbol == '＃'.code) '＃' else '#'
+                enter -> if (event.hasNoModifiers()) '\n' else null
+                keyCode == KeyEvent.KEYCODE_TAB -> if (event.hasNoModifiers()) '\t' else null
+                symbol in 1..0xffff -> symbol.toChar()
+                else -> null
+            }
+            if (key != null && interceptCommit(key.toString(), direct = true, ime = false)) return true
         }
         val kind = when {
             keyCode == KeyEvent.KEYCODE_DEL || keyCode == KeyEvent.KEYCODE_FORWARD_DEL -> InputSource.DELETE
             at || hash || (symbol != 0 && !event.isCtrlPressed && !event.isMetaPressed) ||
-                keyCode == KeyEvent.KEYCODE_ENTER -> InputSource.TYPING
+                enter -> InputSource.TYPING
             else -> return super.onKeyDown(keyCode, event)
         }
         return nativeEdit(kind) { super.onKeyDown(keyCode, event) }
@@ -628,6 +763,9 @@ class PaperEdit(context: Context) : EditText(context) {
         if (event.hasModifiers(KeyEvent.META_CTRL_ON)) {
             if (keyCode == KeyEvent.KEYCODE_Z) return onTextContextMenuItem(android.R.id.undo)
             if (keyCode == KeyEvent.KEYCODE_Y) return onTextContextMenuItem(android.R.id.redo)
+            if (keyCode == KeyEvent.KEYCODE_C) return onTextContextMenuItem(android.R.id.copy)
+            if (keyCode == KeyEvent.KEYCODE_X) return onTextContextMenuItem(android.R.id.cut)
+            if (keyCode == KeyEvent.KEYCODE_V) return onTextContextMenuItem(android.R.id.paste)
         }
         if (keyCode == KeyEvent.KEYCODE_Z && event.hasModifiers(KeyEvent.META_CTRL_ON or KeyEvent.META_SHIFT_ON)) {
             return onTextContextMenuItem(android.R.id.redo)
@@ -642,11 +780,13 @@ class PaperEdit(context: Context) : EditText(context) {
     private inner class RewriteMenu : ActionMode.Callback {
         private val ask = View.generateViewId()
         private val rewrite = View.generateViewId()
+        private val continueWriting = View.generateViewId()
 
         override fun onCreateActionMode(mode: ActionMode, menu: Menu): Boolean {
             selectionTools = mode
             menu.add(Menu.NONE, ask, Menu.NONE, "问伙伴").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
             menu.add(Menu.NONE, rewrite, Menu.NONE, "改写").setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            if (dragEnabled) menu.add(Menu.NONE, continueWriting, Menu.NONE, "续写")
             return true
         }
 
@@ -656,6 +796,7 @@ class PaperEdit(context: Context) : EditText(context) {
             val action = when (item.itemId) {
                 ask -> askRequested
                 rewrite -> requestRewrite
+                continueWriting -> { { dragAction("continue") } }
                 else -> return false
             }
             if (!hasSelection() || composing) return true

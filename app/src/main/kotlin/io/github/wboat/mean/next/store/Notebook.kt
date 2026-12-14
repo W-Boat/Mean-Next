@@ -26,6 +26,7 @@ internal data class Draft(
     val id: String, val text: String, val start: Int, val end: Int, val updated: Long,
     val first: Int = 0, val offset: Int = 0,
     val ink: List<InkRange> = emptyList(),
+    val format: Int = -1, // -1 inherits the paper preference, 0 is plain text, 1 is Markdown.
 )
 
 internal data class Head(val id: String, val title: String, val preview: String, val updated: Long)
@@ -56,17 +57,47 @@ internal data class Preferences(
     val literalHash: Boolean = false,
     val toolbar: String = "",
     val chatDelay: Int = 3,
+    val pairs: Boolean = true,
+    val erasePairs: Boolean = true,
+    val exitQuotes: Boolean = true,
+    val indent: Int = 1,
+    val autoList: Boolean = false,
+    val comma: Int = 0,
+    val blankLine: Boolean = false,
+    val tapEnd: Boolean = false,
+    val rules: Int = 0,
+    val ruleAlpha: Int = 15,
+    val ruleShift: Int = 0,
+    val spaces: Boolean = false,
+    val markAi: Boolean = false,
+    val centered: Boolean = false,
+    val smooth: Boolean = false,
+    val elastic: Boolean = false,
+    val focus: Int = 0,
+    val margin: Int = 0,
+    val toolRows: Int = if (strip) 1 else 0,
+    val shortcuts: Boolean = true,
+    val count: Boolean = true,
+    val punctuation: Boolean = true,
+    val englishWords: Boolean = false,
+    val copyGap: Boolean = false,
+    val copyTrim: Boolean = false,
+    val exportGap: Boolean = false,
+    val exportTrim: Boolean = false,
 ) {
     override fun toString() = "Preferences(redacted)"
 
     fun validated() = apply {
-        require(size.isFinite() && size > 0 && spacing.isFinite() && spacing > 0)
-        require(gap == 0 || gap == 8)
+        require(size in 14f..30f && spacing.isFinite() && spacing > 0)
+        require(gap == 0 || gap == 8 || gap == 16)
         require(mode in 0..2)
         require(pause == 3 || pause == 8 || pause == 15)
         require(person.isNotBlank() && person.length <= 32 && description.length <= 500)
         require(toolbar.length <= 64_000)
         require(chatDelay == 3 || chatDelay == 8 || chatDelay == 15)
+        require(indent in 0..2 && comma in 0..2 && rules in 0..2 && focus in 0..2 && toolRows in 0..2)
+        require(ruleAlpha in 0..100 && ruleShift in -8..8)
+        require(margin == 0 || margin == 16 || margin == 22 || margin == 28)
     }
 }
 
@@ -81,7 +112,7 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
     // encrypted header, so even two revisions of the same draft cannot be spliced.
     fun save(draft: Draft) {
         val id = checkedId(draft.id)
-        require(draft.validPosition() && draft.validInk())
+        require(draft.format in -1..1 && draft.validPosition() && draft.validInk())
         val file = File(root, "$id.draft")
         if (file.present()) {
             val old = load(id)
@@ -105,7 +136,7 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
         }
         metadata.put("title", title.ifEmpty { "未命名" }).put("preview", preview.prefix(100))
             .put("updated", draft.updated).put("start", draft.start).put("end", draft.end)
-            .put("first", draft.first).put("offset", draft.offset)
+            .put("first", draft.first).put("offset", draft.offset).put("format", draft.format)
             .put("length", draft.text.length).put("bytes", payload.size)
         val header = seal("$name.head", metadata.toString().encodeToByteArray(throwOnInvalidSequence = true))
         val body = seal("$name.text", payload, header)
@@ -120,8 +151,9 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
         if (metadata.number("length", text.length) != text.length) throw IOException("Invalid draft text length")
         val draft = Draft(
             id, text, metadata.getInt("start"), metadata.getInt("end"), metadata.getLong("updated"),
-            metadata.optInt("first"), metadata.optInt("offset"), ink,
+            metadata.optInt("first"), metadata.optInt("offset"), ink, metadata.number("format", -1),
         )
+        if (draft.format !in -1..1) throw IOException("Invalid draft format")
         if (!draft.validPosition()) throw IOException("Invalid draft position")
         if (!draft.validInk()) throw IOException("Invalid draft ink")
         if (snapshot != null) return@readDraft draft
@@ -231,10 +263,15 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
     fun readVersion(id: String, key: String): Draft =
         decodeDraft(checkedId(id), Snapshot(history, id, checkedId(key)))
 
-    fun protect(draft: Draft, reason: String) {
+    fun protect(draft: Draft, reason: String) = storeVersion(draft, reason, checkpoint = false)
+
+    /** A bulk edit must wait for this exact revision to be recoverable, even for an empty paper. */
+    fun checkpoint(draft: Draft) = storeVersion(draft, CHECKPOINT_REASON, checkpoint = true)
+
+    private fun storeVersion(draft: Draft, reason: String, checkpoint: Boolean) {
         val id = checkedId(draft.id)
-        require(draft.validPosition() && draft.validInk())
-        if (draft.text.isEmpty()) return
+        require(draft.format in -1..1 && draft.validPosition() && draft.validInk())
+        if (!checkpoint && draft.text.isEmpty()) return
         if (draft.text.length + draft.inkBytes() > HISTORY_BYTES) throw IOException("Snapshot exceeds history capacity")
         val files = snapshots()
         val last = versions(id, files).firstOrNull()
@@ -243,10 +280,10 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
         var merge: String? = null
         val previous = last?.let { readableOrNull { readVersion(id, it.key) } }
         if (last != null && previous != null) {
-            if (previous == draft) return
+            if (previous == draft && (!checkpoint || last.reason == label)) return
             // The editor may already have protected a more recent, unsaved revision before save() runs.
             val consecutive = last.reason == label && time - last.time <= 60_000 && previous.updated <= draft.updated
-            if (previous.ink == draft.ink) {
+            if (!checkpoint && last.reason != CHECKPOINT_REASON && previous.format == draft.format && previous.ink == draft.ink) {
                 if (previous.text == draft.text || (consecutive && similar(previous.text, draft.text))) merge = last.key
             }
         }
@@ -258,23 +295,41 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
         }
         // Never evict a prior copy to make room for a write which might fail.
         write(target.file, record.prefix, record.body)
+        if (checkpoint && readVersion(id, target.key) != draft) throw IOException("Checkpoint verification failed")
         for (old in retire) Files.delete(old.file.toPath())
     }
 
     fun preferences(): Preferences {
         val data = JSONObject(readSetting("preferences") ?: return Preferences())
+        val strip = data.flag("strip", true)
+        val rows = data.number("toolRows", if (strip) 1 else 0)
+        // Older writers accepted any positive finite size. Keep the rest of such a profile readable.
+        val size = data.getDouble("size").toFloat()
+        require(size.isFinite() && size > 0)
         return Preferences(
             endpoint = data.getString("endpoint"), model = data.getString("model"), apiKey = data.getString("apiKey"),
-            size = data.getDouble("size").toFloat(), spacing = data.getDouble("spacing").toFloat(),
+            size = if (data.has("toolRows")) size else size.coerceIn(14f, 30f), spacing = data.getDouble("spacing").toFloat(),
             dark = data.getBoolean("dark"), breathe = data.getBoolean("breathe"), motion = data.getBoolean("motion"),
             serif = data.getBoolean("serif"), offline = data.getBoolean("offline"),
-            warm = data.flag("warm"), gap = data.number("gap", 0), strip = data.flag("strip", true),
+            warm = data.flag("warm"), gap = data.number("gap", 0), strip = rows > 0,
             literalAt = data.flag("literalAt"), mode = data.number("mode", 1), pause = data.number("pause", 3),
             automatic = data.flag("automatic"), learning = data.flag("learning"),
             description = data.string("description", ""), person = data.string("person", "伙伴"),
             useMemory = data.flag("useMemory"),
             markdown = data.flag("markdown", true), literalHash = data.flag("literalHash"),
             toolbar = data.string("toolbar", ""), chatDelay = data.number("chatDelay", 3),
+            pairs = data.flag("pairs", true), erasePairs = data.flag("erasePairs", true),
+            exitQuotes = data.flag("exitQuotes", true), indent = data.number("indent", 1),
+            autoList = data.flag("autoList"), comma = data.number("comma", 0),
+            blankLine = data.flag("blankLine"), tapEnd = data.flag("tapEnd"),
+            rules = data.number("rules", 0), ruleAlpha = data.number("ruleAlpha", 15),
+            ruleShift = data.number("ruleShift", 0), spaces = data.flag("spaces"),
+            markAi = data.flag("markAi"), centered = data.flag("centered"),
+            smooth = data.flag("smooth"), elastic = data.flag("elastic"), focus = data.number("focus", 0),
+            margin = data.number("margin", 0), toolRows = rows, shortcuts = data.flag("shortcuts", true),
+            count = data.flag("count", true), punctuation = data.flag("punctuation", true),
+            englishWords = data.flag("englishWords"), copyGap = data.flag("copyGap"),
+            copyTrim = data.flag("copyTrim"), exportGap = data.flag("exportGap"), exportTrim = data.flag("exportTrim"),
         ).validated()
     }
 
@@ -286,12 +341,22 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
             .put("size", value.size.toDouble()).put("spacing", value.spacing.toDouble())
             .put("dark", value.dark).put("breathe", value.breathe).put("motion", value.motion)
             .put("serif", value.serif).put("offline", value.offline)
-            .put("warm", value.warm).put("gap", value.gap).put("strip", value.strip)
+            .put("warm", value.warm).put("gap", value.gap).put("strip", value.toolRows > 0)
             .put("literalAt", value.literalAt).put("mode", value.mode).put("pause", value.pause)
             .put("automatic", value.automatic).put("learning", value.learning)
             .put("description", value.description).put("person", value.person).put("useMemory", value.useMemory)
             .put("markdown", value.markdown).put("literalHash", value.literalHash)
             .put("toolbar", value.toolbar).put("chatDelay", value.chatDelay)
+            .put("pairs", value.pairs).put("erasePairs", value.erasePairs).put("exitQuotes", value.exitQuotes)
+            .put("indent", value.indent).put("autoList", value.autoList).put("comma", value.comma)
+            .put("blankLine", value.blankLine).put("tapEnd", value.tapEnd)
+            .put("rules", value.rules).put("ruleAlpha", value.ruleAlpha).put("ruleShift", value.ruleShift)
+            .put("spaces", value.spaces).put("markAi", value.markAi).put("centered", value.centered)
+            .put("smooth", value.smooth).put("elastic", value.elastic).put("focus", value.focus)
+            .put("margin", value.margin).put("toolRows", value.toolRows).put("shortcuts", value.shortcuts)
+            .put("count", value.count).put("punctuation", value.punctuation).put("englishWords", value.englishWords)
+            .put("copyGap", value.copyGap).put("copyTrim", value.copyTrim)
+            .put("exportGap", value.exportGap).put("exportTrim", value.exportTrim)
         writeSetting("preferences", data.toString())
     }
 
@@ -352,6 +417,7 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
     }
 }
 
+private const val CHECKPOINT_REASON = "批量修改前"
 private const val IV_BYTES = 12
 private const val OVERHEAD = IV_BYTES + 16
 private const val POSITION_BYTES = 8 + IV_BYTES + 4 * 4

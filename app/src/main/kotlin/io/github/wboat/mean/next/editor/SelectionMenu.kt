@@ -5,55 +5,52 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.os.SystemClock
 import androidx.core.graphics.ColorUtils
+import io.github.wboat.mean.next.ui.Mark
+import io.github.wboat.mean.next.ui.drawGlyph
 import kotlin.math.abs
-import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
-/** Work in viewport pixels, including on a scrolled page. Fold clipped arms into an
- * inward fan near an edge. Hit-testing uses the same positions as the painted labels. */
+/** Translate the entire cross at an edge. Never swap the meanings of its arms. */
 internal class SelectionTargets(val x: Float, val y: Float, width: Float, height: Float, private val dp: Float) {
-    class Target(val label: String, val x: Float, val y: Float, var emphasis: Float = 0f)
+    class Target(val id: String, val label: String, val x: Float, val y: Float, var emphasis: Float = 0f)
     val items = ArrayList<Target>(4)
 
     init {
-        val labels = listOf("改写", "提问", "续写", "复制")
-        val columns = listOf(0, 1, -1, 2, -2, 3, -3)
-        val rows = listOf(0, -1, 1, -2, 2, -3, 3)
-        // Prefer the four cardinal directions. Only use a second ring in corners.
-        if (width >= 68 * dp && height >= 48 * dp) {
-            for (distance in 1..4) for (col in columns) for (row in rows) {
-                if (items.size == 4 || abs(col) + abs(row) != distance) continue
-                val cx = (x + col * 78 * dp).coerceIn(34 * dp, width - 34 * dp)
-                val cy = (y + row * 60 * dp).coerceIn(24 * dp, height - 24 * dp)
-                if (abs(cx - x) < 47 * dp && abs(cy - y) < 38 * dp) continue
-                if (items.any { abs(cx - it.x) < 68 * dp && abs(cy - it.y) < 48 * dp }) continue
-                items += Target(labels[items.size], cx, cy)
-            }
-            // In a shallow landscape viewport an offset cross may leave only two arms.
-            if (items.size < 4) {
+        if (width >= 220 * dp && height >= 168 * dp) {
+            for (offset in intArrayOf(0, 28, -28, 56, -56)) {
+                val cx = (x + offset * dp).coerceIn(110 * dp, width - 110 * dp)
+                val cy = y.coerceIn(84 * dp, height - 84 * dp)
+                items += Target("rewrite", "改写", cx, cy - 60 * dp)
+                items += Target("continue", "续写", cx + 76 * dp, cy)
+                items += Target("ask", "提问", cx, cy + 60 * dp)
+                items += Target("copy", "复制", cx - 76 * dp, cy)
+                if (items.none { nearFinger(it.x, it.y) }) break
                 items.clear()
-                val nx = (width / (68 * dp)).toInt()
-                val ny = (height / (48 * dp)).toInt()
-                for (row in 0 until ny) for (col in 0 until nx) {
-                    val cx = (col + .5f) * width / nx
-                    val cy = (row + .5f) * height / ny
-                    if (items.size < 4 && (abs(cx - x) >= 38 * dp || abs(cy - y) >= 30 * dp)) {
-                        items += Target(labels[items.size], cx, cy)
-                    }
-                }
             }
+        }
+        if (items.isEmpty() && width >= 272 * dp && height >= 96 * dp) {
+            val cx = x.coerceIn(136 * dp, width - 136 * dp)
+            val cy = (y + (if (y < height / 2) 52 else -52) * dp).coerceIn(24 * dp, height - 24 * dp)
+            items += Target("rewrite", "改写", cx - 102 * dp, cy)
+            items += Target("continue", "续写", cx - 34 * dp, cy)
+            items += Target("ask", "提问", cx + 34 * dp, cy)
+            items += Target("copy", "复制", cx + 102 * dp, cy)
         }
     }
 
-    fun hit(atX: Float, atY: Float): Target? {
+    private fun nearFinger(atX: Float, atY: Float): Boolean {
         val dx = atX - x
         val dy = atY - y
-        if (dx * dx + dy * dy < 24 * 24 * dp * dp) return null
+        return dx * dx + dy * dy < 24 * 24 * dp * dp
+    }
+
+    fun hit(atX: Float, atY: Float): Target? {
+        if (nearFinger(atX, atY)) return null
         return items.firstOrNull { abs(atX - it.x) < 34 * dp && abs(atY - it.y) < 24 * dp }
     }
 }
@@ -66,6 +63,7 @@ internal class SelectionMenu(private val host: PaperEdit) {
         textSize = (host.textSize * .86f).coerceIn(14 * dp, 18 * dp)
     }
     private val highlight = Path()
+    private val icon = RectF()
     private var targets: SelectionTargets? = null
     private var hovered: SelectionTargets.Target? = null
     private var started = 0L
@@ -99,7 +97,7 @@ internal class SelectionMenu(private val host: PaperEdit) {
             hovered = next
             host.invalidate()
         }
-        return next?.label
+        return next?.id
     }
 
     fun close() {
@@ -122,24 +120,14 @@ internal class SelectionMenu(private val host: PaperEdit) {
         canvas.translate(host.scrollX.toFloat(), host.scrollY.toFloat())
         brush.color = ColorUtils.setAlphaComponent(accent, (40 * ease).roundToInt())
         canvas.drawPath(highlight, brush)
-        if (progress < 1f) {
-            // A single short gathering of ink. No persistent frame callbacks or ripple.
-            brush.color = ColorUtils.setAlphaComponent(accent, (152 * (1 - progress)).roundToInt())
-            for (i in 0 until 14) {
-                val angle = i * 2.4f
-                val distance = dp * (8 + (1 - ease) * (34 + (i * 17 % 40)))
-                canvas.drawCircle(points.x + cos(angle) * distance, points.y + sin(angle) * distance * .6f,
-                    dp * (1.1f + .3f * (i % 3)), brush)
-            }
-        }
         val resting = ColorUtils.blendARGB(paper, host.currentTextColor, .08f)
         val active = if (ColorUtils.calculateLuminance(accent) > .179) Color.BLACK else Color.WHITE
         for (item in points.items) {
             val target = if (hovered == item) 1f else 0f
             item.emphasis += (target - item.emphasis).coerceIn(-step, step)
             if (item.emphasis != target) moving = true
-            val scale = .90f + .10f * ease + .07f * item.emphasis
-            val w = 30 * dp * scale
+            val scale = .96f + .04f * ease + .04f * item.emphasis
+            val w = 32 * dp * scale
             val h = 19 * dp * scale
             val cx = item.x
             val cy = item.y
@@ -148,7 +136,15 @@ internal class SelectionMenu(private val host: PaperEdit) {
             canvas.drawRoundRect(cx - w, cy - h, cx + w, cy + h, h, h, brush)
             brush.color = ColorUtils.blendARGB(host.currentTextColor, active, item.emphasis)
             brush.alpha = (255 * ease).roundToInt()
-            canvas.drawText(item.label, cx, cy - (brush.ascent() + brush.descent()) / 2, brush)
+            val mark = when (item.id) {
+                "rewrite" -> Mark.REWRITE
+                "continue" -> Mark.CONTINUE
+                "ask" -> Mark.ASK
+                else -> Mark.COPY
+            }
+            icon.set(cx - 26 * dp, cy - 8 * dp, cx - 10 * dp, cy + 8 * dp)
+            drawGlyph(canvas, mark, icon, brush.color)
+            canvas.drawText(item.label, cx + 9 * dp, cy - (brush.ascent() + brush.descent()) / 2, brush)
         }
         canvas.restoreToCount(saved)
         if (moving) host.postInvalidateOnAnimation()

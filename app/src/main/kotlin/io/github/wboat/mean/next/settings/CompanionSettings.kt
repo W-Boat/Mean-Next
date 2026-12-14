@@ -5,9 +5,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.ui.Field
 import io.github.wboat.mean.next.ui.LineRow
@@ -34,7 +36,7 @@ internal fun CompanionPage(
     }
     Options("陪伴方式", listOf(0, 1, 2), p.mode, enabled, ::modeLabel) { form.update(p.copy(mode = it)) }
     Note(when (p.mode) {
-        0 -> "保存后停止判断和学习，关闭自动短答和偏好共享。下次打开仍独处，主动提问可选「仅这一次」。"
+        0 -> stringResource(R.string.pref_alone_note)
         2 -> "写作间隙保留蓝色光标，输入时让开。只在合适的停顿给出提示，离开编辑器就停止。"
         else -> "停笔后在本机判断。对白、引用和组词时保持安静，继续写就让开。"
     })

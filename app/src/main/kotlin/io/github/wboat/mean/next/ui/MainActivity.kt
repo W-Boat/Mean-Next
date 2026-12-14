@@ -90,7 +90,7 @@ class MainActivity : ComponentActivity() {
         }
     }
     if (confirmLeave) AlertDialog(onDismissRequest = { confirmLeave = false },
-        title = { Text("还有内容未保存") }, text = { Text("退出可能丢失最近的修改。请先重试，或用右上角的导出保留正文。") },
+        title = { Text("还有内容未保存") }, text = { Text("退出可能丢失最近的修改。请先重试，或返回后在未保存提示旁另存全文。") },
         confirmButton = { TextButton(onClick = { confirmLeave = false; s.flush() }) { Text("重试保存") } },
         dismissButton = { TextButton(onClick = { confirmLeave = false; activity?.finish() }) { Text("仍然退出") } })
     Surface(Modifier.fillMaxSize(), color = colors.surface) {

@@ -8,6 +8,7 @@ import android.view.View
 import android.view.ViewTreeObserver
 import android.view.inputmethod.BaseInputConnection
 import android.widget.EditText
+import io.github.wboat.mean.next.editor.PaperEdit
 import io.github.wboat.mean.next.text.InkRange
 
 /** View-local rendering only. The EditText owns its Editable, selection, composition and scrolling. */
@@ -38,7 +39,7 @@ internal class PaperMarkup(private val host: EditText) : TextWatcher, View.OnAtt
     /** [ink] is the manuscript's immutable, sorted and coalesced list of half-open ranges. */
     fun renderStyle(markdown: Boolean, ink: List<InkRange>, aiColor: Int, muted: Int) {
         if (disposed) return
-        val next = Palette(host.currentTextColor, aiColor, muted, host.textSize, host.resources.displayMetrics.density)
+        val next = Palette(host.currentTextColor, aiColor, muted, host.textSize, host.resources.displayMetrics.density, markAi)
         if (enabled != markdown || this.ink !== ink || palette != next) dirty = true
         enabled = markdown
         this.ink = ink
@@ -83,8 +84,15 @@ internal class PaperMarkup(private val host: EditText) : TextWatcher, View.OnAtt
         return true
     }
 
+    private val markAi get() = (host as? PaperEdit)?.decoration?.markAi == true
+
     private fun refresh() {
-        val colors = palette ?: return
+        var colors = palette ?: return
+        if (colors.markAi != markAi) {
+            colors = colors.copy(markAi = markAi)
+            palette = colors
+            dirty = true
+        }
         if (disposed || editing || drawing) return
         val text = host.editableText
         if (BaseInputConnection.getComposingSpanStart(text) >= 0) {

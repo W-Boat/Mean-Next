@@ -16,6 +16,8 @@ import io.github.wboat.mean.next.text.Manuscript
 import io.github.wboat.mean.next.text.Patch
 import io.github.wboat.mean.next.text.Target as Passage
 import io.github.wboat.mean.next.text.InkRange
+import io.github.wboat.mean.next.text.TextChange
+import io.github.wboat.mean.next.revision.RevisionCache
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.util.UUID
@@ -93,7 +95,37 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         private set
     var marks by mutableStateOf(emptyList<InkRange>())
         private set
-    var toolsOpen by mutableStateOf(false)
+    private var showingTools by mutableStateOf(false)
+    var toolsOpen: Boolean
+        get() = showingTools
+        set(value) {
+            if (value) { cancelPause(); question?.let(::pauseChat) }
+            showingTools = value
+        }
+    var toolShortcut: ((androidx.compose.ui.input.key.KeyEvent) -> Boolean)? = null
+    var templateNext: (() -> Boolean)? = null
+    var desk by mutableStateOf("")
+        private set
+    var deskBusy by mutableStateOf(false)
+        private set
+    var deskError by mutableStateOf<String?>(null)
+        private set
+    var deskRevision by mutableLongStateOf(0L)
+        private set
+    var selectionRevision by mutableLongStateOf(0L)
+        private set
+    var revisionCache = RevisionCache()
+        private set
+    var deskHost: DeskHost? = null
+    private var origin: DeskOrigin? = null
+    private var deskTicket = 0L
+    var paste by mutableStateOf<PendingPaste?>(null)
+        private set
+    var format by mutableIntStateOf(-1)
+        private set
+    val markdown get() = if (format == -1) prefs.markdown else format == 1
+    private var savedFormat = -1
+    private var settingsOrigin = Route.LIBRARY
     var book by mutableStateOf<Manuscript?>(null)
         private set
     var heads by mutableStateOf<List<Head>>(emptyList())
@@ -147,6 +179,12 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     var versions by mutableStateOf(emptyList<Version>())
         private set
     var preview by mutableStateOf<Draft?>(null)
+        private set
+    var historyCurrent by mutableStateOf<Draft?>(null)
+        private set
+    var previewKey by mutableStateOf<String?>(null)
+        private set
+    var latestNonBlankKey by mutableStateOf<String?>(null)
         private set
     var viewport = 0 to 0
     private var savedViewport = viewport
@@ -216,6 +254,15 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     }
 
     private fun install(draft: Draft?) {
+        closeDesk()
+        revisionCache = RevisionCache()
+        deskRevision = 0L
+        selectionRevision++
+        format = draft?.format ?: -1
+        savedFormat = format
+        historyCurrent = null
+        latestNonBlankKey = null
+        previewKey = null
         timer?.cancel()
         firstEditAt = null
         writeId++
@@ -251,9 +298,137 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         route = Route.PAPER
     }
 
+    fun changeFormat(value: Int) {
+        val m = book ?: return
+        if (value !in -1..1 || blocked || composing || format == value) return
+        format = value
+        closeDesk()
+        if (!linked && m.length == 0) return
+        changedAt = maxOf(changedAt + 1, System.currentTimeMillis())
+        saving = SaveState.EDITED
+        schedule()
+    }
+
+    fun openDesk(mode: String) {
+        val m = book ?: return
+        if (route != Route.PAPER || blocked || deskBusy || composing || inlineVisible || !m.hasCompleteUtf16) return
+        moved()
+        toolsOpen = false
+        closeDesk()
+        origin = DeskOrigin(m.revision, m.start, m.end, viewport)
+        desk = mode
+    }
+
+    fun closeDesk() {
+        deskTicket++
+        deskHost?.highlight(emptyList(), -1)
+        desk = ""
+        deskBusy = false
+        deskError = null
+        origin = null
+        paste = null
+    }
+
+    fun jumpTo(start: Int, end: Int) {
+        val m = book ?: return
+        if (composing || start !in 0..m.length || end !in 0..m.length) return
+        select(start, end)
+        deskHost?.jump(m.start, m.end, null)
+    }
+
+    fun returnToOrigin() {
+        val m = book ?: return
+        val initial = origin ?: return
+        if (initial.revision != m.revision || composing) return
+        select(initial.a, initial.b)
+        deskHost?.jump(initial.a, initial.b, initial.viewport)
+    }
+
+    fun snapshotForTools() = book?.snapshot().orEmpty()
+    fun highlight(matches: List<IntRange>, current: Int) { deskHost?.highlight(matches, current) }
+
+    fun copyText(full: Boolean = false): Boolean {
+        val m = book ?: return false
+        if (composing || !m.hasCompleteUtf16) return false
+        val raw = if (full || !hasSelection) m.snapshot() else m.target().text
+        if (raw.isEmpty()) return false
+        val safe = outputText(raw, !full && prefs.copyGap, !full && prefs.copyTrim)
+        val copied = copyPassage(getApplication<Application>(), safe, privatePaper)
+        if (!copied) message = "复制未完成，请选择较短的段落或另存全文。"
+        return copied
+    }
+
+    fun pasteText(text: String): Boolean {
+        val m = book ?: return false
+        if (blocked || composing || inlineVisible || route != Route.PAPER || deskBusy || text.isEmpty()) return false
+        if (text.length > 3000 || kotlin.math.abs(m.start - m.end) > 3000 || '\n' in text || '\r' in text) {
+            openDesk("paste")
+            if (desk == "paste") paste = PendingPaste(m.id, m.revision, m.start, m.end, text)
+            return true
+        }
+        val at = minOf(m.start, m.end)
+        val after = at + text.length
+        val patch = replace(at, maxOf(m.start, m.end), text, after, after, emptyList()) ?: return true
+        deskHost?.apply(patch)
+        return true
+    }
+
+    fun confirmPaste(clean: Boolean) {
+        val m = book ?: return
+        val item = paste ?: return
+        if (!item.valid(m)) { closeDesk(); return }
+        val value = if (clean) item.text.lineSequence().filterNot(String::isBlank).joinToString("\n") else item.text
+        if (value.isEmpty()) { deskError = "清理后没有文字，原文已保留。"; return }
+        val at = minOf(item.a, item.b)
+        val end = maxOf(item.a, item.b)
+        val position = at + value.length
+        val edits = listOf(TextChange(at, end, value))
+        val action = { replace(at, end, value, position, position, emptyList()) }
+        if (m.exceedsUndoLimit(edits) || end - at > 3000) protectedChanges(m) {
+            m.applyChanges(edits)?.also { dirty(m) }
+        }
+        else { val patch = action(); closeDesk(); patch?.let { deskHost?.apply(it) } }
+    }
+
+    fun commitChanges(edits: List<TextChange>) {
+        val m = book ?: return
+        if (edits.isEmpty() || desk !in setOf("find", "format")) return
+        val fixed = edits.toList()
+        protectedChanges(m) { m.applyChanges(fixed)?.also { dirty(m) } }
+    }
+
+    private fun protectedChanges(m: Manuscript, apply: () -> Patch?) {
+        if (blocked || composing || deskBusy || !m.hasCompleteUtf16 || route != Route.PAPER) return
+        val ticket = ++deskTicket
+        val rev = m.revision
+        val before = snapshot(m)
+        deskBusy = true
+        deskError = null
+        viewModelScope.launch {
+            try {
+                Writes.submit { notebook.checkpoint(before) }.await()
+                if (ticket != deskTicket) return@launch
+                if (book !== m || route != Route.PAPER || !foreground || composing || blocked ||
+                    m.revision != rev || m.start != before.start || m.end != before.end || format != before.format) {
+                    deskError = "文稿或选区已变化，请重新核对。"
+                    return@launch
+                }
+                val patch = apply()
+                if (patch == null) { deskError = "没有可应用的改动。"; return@launch }
+                closeDesk()
+                deskHost?.apply(patch)
+                if (!m.canUndo) message = "修改前的文稿已存入本篇历史，可从那里恢复。"
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { if (ticket == deskTicket) deskError = "无法核验恢复点，未执行批量修改。请检查存储空间。" }
+            finally { if (ticket == deskTicket) deskBusy = false }
+        }
+    }
+
     fun select(a: Int, b: Int) {
         val m = book ?: return
         if (a != m.start || b != m.end) {
+            selectionRevision++
+            if (paste != null) closeDesk()
             cancelPause()
             question?.let(::pauseChat)
             if (question?.auto == true && !expanded) dismissQuestion()
@@ -287,6 +462,9 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     }
 
     private fun dirty(m: Manuscript) {
+        deskRevision = m.revision
+        if (paste != null) closeDesk()
+        if (desk.isNotEmpty()) deskHost?.highlight(emptyList(), -1)
         marks = m.ink
         if (m.revision != lastHand) { authoredStart = Int.MAX_VALUE; authoredEnd = -1; lastHand = -1L }
         canUndo = m.canUndo
@@ -307,7 +485,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     }
 
     private fun snapshot(m: Manuscript) = Draft(m.id, m.snapshot(), m.start, m.end, changedAt,
-        viewport.first.coerceIn(0, m.length), viewport.second, m.ink)
+        viewport.first.coerceIn(0, m.length), viewport.second, m.ink, format)
 
     private fun schedule() {
         timer?.cancel()
@@ -343,9 +521,11 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         val revision = m.revision
         val position = m.start to m.end
         val where = viewport.first.coerceIn(0, m.length) to viewport.second
-        val same = revision == savedRevision && saving != SaveState.WRITING
+        val style = format
+        val same = revision == savedRevision && style == savedFormat && saving != SaveState.WRITING
         if (same && (!linked || (position == savedPosition && where == savedViewport))) return null
-        val draft = if (same) null else snapshot(m)
+        val frozen = if (same) null else m.freeze()
+        val colorRanges = m.ink
         val updated = changedAt
         val protect = pendingProtection
         val updateLast = !linked && rememberLast
@@ -355,7 +535,8 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         val io = Writes.submit {
             if (mustWrite || serial == generation) {
                 if (protect != null) notebook.protect(protect, "全文修改前")
-                if (draft != null) notebook.save(draft)
+                if (frozen != null) notebook.save(Draft(m.id, frozen.snapshot(), position.first, position.second,
+                    updated, where.first, where.second, colorRanges, style))
                 else notebook.savePosition(m.id, updated, position.first, position.second, where.first, where.second)
                 if (updateLast) notebook.setLastId(m.id)
             }
@@ -366,12 +547,13 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
                 if (ticket == writeId) {
                     linked = true
                     savedRevision = revision
+                    savedFormat = style
                     savedPosition = position
                     savedViewport = where
                     if (pendingProtection === protect) pendingProtection = null
-                    saving = if (m.revision == revision) SaveState.SAVED else SaveState.EDITED
+                    saving = if (m.revision == revision && format == style) SaveState.SAVED else SaveState.EDITED
                 }
-                ticket == writeId && m.revision == revision
+                ticket == writeId && m.revision == revision && format == style
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) {
                 if (ticket == writeId) saving = SaveState.FAILED
@@ -380,7 +562,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         }
     }
 
-    fun library() {
+    fun library(showHistory: Boolean = false) {
         if (composing) { message = "请先完成当前输入。"; return }
         cancelPause()
         work("文稿列表暂时无法读取，请稍后重试。") {
@@ -395,22 +577,39 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             inlineVisible = false
             question?.stop()
             if (question?.auto == true) dismissQuestion()
+            closeDesk()
             route = Route.LIBRARY
+            if (showHistory && linked) loadHistory(original.id)
         }
     }
 
     fun history(id: String) {
         if (route != Route.LIBRARY) return
         work("暂时无法读取历史，当前文稿未变。") {
-            versions = Writes.submit { notebook.versions(id) }.await()
-            historyId = id
+            loadHistory(id)
         }
+    }
+
+    private suspend fun loadHistory(id: String) {
+        val (items, current, last) = Writes.submit {
+            val list = notebook.versions(id)
+            val draft = runCatching { notebook.load(id) }.getOrNull()
+            val last = if (draft?.text?.isBlank() == true) list.firstOrNull { v ->
+                runCatching { notebook.readVersion(id, v.key).text.isNotBlank() }.getOrDefault(false)
+            }?.key else null
+            Triple(list, draft, last)
+        }.await()
+        historyCurrent = current
+        latestNonBlankKey = last
+        versions = items
+        historyId = id
     }
 
     fun viewVersion(key: String) {
         val id = historyId ?: return
         work("这个版本无法读取，原文已保留。") {
             preview = Writes.submit { notebook.readVersion(id, key) }.await()
+            previewKey = key
         }
     }
 
@@ -478,7 +677,11 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             connecting = true
             inlineVisible = true
             expanded = false
-        } else route = Route.SETTINGS
+        } else {
+            settingsOrigin = route
+            closeDesk()
+            route = Route.SETTINGS
+        }
         message = ""
     }
 
@@ -506,12 +709,12 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     }
 
     private fun returnFromSettings() {
-        route = if (route == Route.SETTINGS) Route.LIBRARY else Route.PAPER
+        route = if (route == Route.SETTINGS) settingsOrigin else Route.PAPER
     }
 
-    fun saveToolbar(value: String) {
+    fun saveToolbar(value: String, rows: Int = prefs.toolRows) {
         if (value.length > 64_000 || blocked) { message = "快捷栏暂时未保存，请稍后重试。"; return }
-        val next = prefs.copy(toolbar = value)
+        val next = prefs.copy(toolbar = value, strip = rows > 0, toolRows = rows.coerceIn(0, 2))
         prefs = next
         val write = Writes.submit { notebook.setPreferences(next) }
         viewModelScope.launch {
@@ -526,8 +729,8 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         when (route) {
             Route.PAPER -> { expanded = false; inlineVisible = false }
             Route.LIBRARY -> when {
-                preview != null -> preview = null
-                historyId != null -> { historyId = null; versions = emptyList() }
+                preview != null -> { preview = null; previewKey = null }
+                historyId != null -> { historyId = null; versions = emptyList(); historyCurrent = null; latestNonBlankKey = null }
                 else -> route = Route.PAPER
             }
             else -> returnFromSettings()
@@ -669,6 +872,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     fun foreground(active: Boolean) {
         foreground = active
         if (!active) {
+            if (deskBusy || paste != null) closeDesk()
             cancelPause()
             question?.let(::pauseChat)
             if (question?.auto == true) dismissQuestion() else question?.stop()
@@ -700,7 +904,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         cancelPause()
         val m = book ?: return
         val revision = m.revision
-        fun valid() = foreground && !composing && route == Route.PAPER && !blocked && !expanded && !inlineVisible &&
+        fun valid() = foreground && !composing && route == Route.PAPER && !blocked && !expanded && !inlineVisible && desk.isEmpty() && !toolsOpen &&
             m === book && revision == m.revision && m.start == m.end && m.end == m.length && m.hasCompleteUtf16 && eligible()
         if (!foreground || privatePaper || prefs.mode == 0 || composing || hasSelection) return
         pauseJob = viewModelScope.launch {
@@ -745,6 +949,8 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
 
     fun ask(rewrite: Boolean, typed: Boolean = false, inline: Boolean = false, quick: Boolean = false) {
         val m = book ?: return
+        if (desk.isNotEmpty()) return
+        toolsOpen = false
         if (blocked || composing) { message = "请先完成当前输入。"; return }
         if (!m.hasCompleteUtf16) { message = "请先完成当前输入。"; return }
         if (kotlin.math.abs(m.end - m.start) > 16384) { message = "选文过长，请缩短至 16,384 字符以内。"; return }
@@ -1068,10 +1274,12 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         }
     }
 
-    fun stageExport(): Boolean {
+    fun stageExport(selection: Boolean = false, asMarkdown: Boolean = true): Boolean {
         val m = book ?: return false
         if (composing || m.length == 0) { message = "请先完成正文输入。"; return false }
-        export = m.snapshot()
+        if (selection && m.start == m.end) return false
+        val raw = if (selection) m.target().text else m.snapshot()
+        export = if (asMarkdown) raw else outputText(raw, prefs.exportGap, prefs.exportTrim)
         return true
     }
 

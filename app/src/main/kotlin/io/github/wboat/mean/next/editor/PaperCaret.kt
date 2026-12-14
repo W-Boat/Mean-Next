@@ -5,7 +5,12 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.os.SystemClock
+import android.text.Layout
+import android.text.Spanned
+import android.text.TextPaint
+import android.text.style.MetricAffectingSpan
 import android.view.View
+import io.github.wboat.mean.next.markup.PaperSpan
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -26,9 +31,10 @@ internal class CaretAxis {
         velocity = 0f
     }
 
-    fun step(target: Float, elapsed: Long): Boolean {
+    fun step(target: Float, elapsed: Long, deleting: Boolean = false): Boolean {
         val distance = position - target
-        val rate = .057f
+        if (deleting && distance * velocity > 0f) velocity = 0f
+        val rate = if (deleting) .083f else .057f
         val slope = velocity + rate * distance
         val decay = exp(-rate * elapsed)
         position = target + (distance + slope * elapsed) * decay
@@ -39,10 +45,22 @@ internal class CaretAxis {
     }
 }
 
+/** Use the run at the insertion point, staying on this line at a hard break or EOF. */
+internal fun TextPaint.caretRun(layout: Layout, line: Int, offset: Int) {
+    set(layout.paint)
+    val text = layout.text as? Spanned ?: return
+    val i = if (offset == text.length || text[offset] == '\n') offset - 1 else offset
+    if (i < layout.getLineStart(line)) return
+    for (span in text.getSpans(i, i + 1, MetricAffectingSpan::class.java)) {
+        if (span is PaperSpan) span.updateMeasureState(this)
+    }
+}
+
 /** Coordinates are in the EditText's scrolled content, like Layout and onDraw. */
 internal class PaperCaret(private val host: PaperEdit) {
     private val dp = host.resources.displayMetrics.density
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val run = TextPaint()
     private val x = CaretAxis()
     private val y = CaretAxis()
     private var ink = host.currentTextColor
@@ -52,6 +70,9 @@ internal class PaperCaret(private val host: PaperEdit) {
     private var lastFrame = -1L
     private var settled = -1L
     private var lastOffset = -1
+    private var lastLine = -1
+    private var lastLength = 0
+    private var deleting = false
     private var dirtyLeft = 0
     private var dirtyTop = 0
     private var dirtyRight = 0
@@ -62,11 +83,13 @@ internal class PaperCaret(private val host: PaperEdit) {
 
     fun style(ink: Int, paper: Int, breathe: Boolean, motion: Boolean) {
         if (this.ink == ink && this.paper == paper && this.breathe == breathe && this.motion == motion) return
+        val restart = this.motion != motion
         this.ink = ink
         this.paper = paper
         this.breathe = breathe
         this.motion = motion
-        reset()
+        if (restart) stop() else if (settled >= 0L) settled = SystemClock.uptimeMillis()
+        host.invalidate()
     }
 
     fun reset() {
@@ -79,6 +102,8 @@ internal class PaperCaret(private val host: PaperEdit) {
         lastFrame = -1L
         settled = -1L
         lastOffset = -1
+        lastLine = -1
+        deleting = false
     }
 
     fun draw(canvas: Canvas) {
@@ -91,33 +116,40 @@ internal class PaperCaret(private val host: PaperEdit) {
         ) return stop()
 
         val line = layout.getLineForOffset(offset)
-        val em = host.textSize
+        run.caretRun(layout, line, offset)
+        val em = run.textSize
         val halfWidth = max(3f * dp, .117f * em) / 2f
         val halfHeight = .54f * em
-        val targetX = host.compoundPaddingLeft + layout.getPrimaryHorizontal(offset)
+        val targetX = (host.compoundPaddingLeft + layout.getPrimaryHorizontal(offset))
+            .coerceIn(halfWidth, max(halfWidth, host.width - halfWidth))
         // Exclude the extra line spacing below the baseline, including on the final line.
         val targetY = host.extendedPaddingTop + layout.getLineBaseline(line) +
-            (host.paint.ascent() + host.paint.descent()) * .5f
+            (run.ascent() + run.descent()) * .5f
         if (targetY + halfHeight < host.scrollY || targetY - halfHeight > host.scrollY + host.height ||
             targetX + halfWidth < host.scrollX || targetX - halfWidth > host.scrollX + host.width
         ) return stop()
 
         val now = SystemClock.uptimeMillis()
         val animate = focused && motion && ValueAnimator.areAnimatorsEnabled()
-        val moving = if (!animate || lastFrame < 0 || abs(y.position - targetY) > host.height) {
+        if (offset != lastOffset || host.length() != lastLength) deleting = host.length() < lastLength
+        // A return or a backspace over a wrap must never sweep diagonally across the text.
+        val moving = if (!animate || lastFrame < 0 || line != lastLine ||
+            abs(x.position - targetX) > 5 * em || abs(y.position - targetY) > em) {
             x.snap(targetX)
             y.snap(targetY)
             false
         } else {
             // Idle views have no frame callbacks. Start a new movement on the first draw.
             val elapsed = if (settled >= 0L) 0L else now - lastFrame
-            val movingX = x.step(targetX, elapsed)
-            val movingY = y.step(targetY, elapsed)
+            val movingX = x.step(targetX, elapsed, deleting)
+            val movingY = y.step(targetY, elapsed, deleting)
             movingX || movingY
         }
         lastFrame = now
         if (moving) settled = -1L else if (settled < 0L || lastOffset != offset) settled = now
         lastOffset = offset
+        lastLine = line
+        lastLength = host.length()
 
         val resting = animate && breathe && !moving
         val phase = if (resting) now - settled - 180L else -1L
@@ -130,6 +162,7 @@ internal class PaperCaret(private val host: PaperEdit) {
         brush.alpha = (Color.alpha(ink) * strength).roundToInt()
         canvas.drawRoundRect(left, top, right, bottom, dp, dp, brush)
         brush.color = paper
+        brush.alpha = (Color.alpha(paper) * strength).roundToInt()
         canvas.drawRect(left + dp, top + dp, right - dp, bottom - dp, brush)
 
         host.removeCallbacks(tick)

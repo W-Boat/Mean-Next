@@ -1,0 +1,250 @@
+package io.github.wboat.mean.next.tools
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import io.github.wboat.mean.next.R
+import io.github.wboat.mean.next.ui.Glyph
+import io.github.wboat.mean.next.ui.Mark
+import io.github.wboat.mean.next.ui.Studio
+import kotlin.math.abs
+
+internal enum class Shelf(val label: Int) {
+    EDIT(R.string.tool_edit), SYMBOLS(R.string.tool_symbols), MARKDOWN(R.string.tool_markdown),
+    TEMPLATES(R.string.tool_templates), PINS(R.string.tool_pins),
+}
+
+internal class PanelState(val grids: Map<Shelf, LazyGridState>) {
+    var shelf by mutableStateOf(Shelf.EDIT)
+}
+
+@Composable internal fun rememberPanelState() = remember {
+    PanelState(Shelf.entries.associateWith { LazyGridState() })
+}
+
+internal fun Studio.enabled(key: ToolKey) = !blocked && when (key.command) {
+    Command.UNDO -> canUndo
+    Command.REDO -> canRedo
+    Command.COLLAPSE, Command.COPY -> hasSelection
+    else -> true
+}
+
+internal class ToolButtons(
+    val s: Studio, val host: ToolHost, val tools: Toolbox, val ime: Boolean, val extend: Boolean,
+    val use: (ToolKey) -> Unit, val pin: (ToolKey) -> Unit,
+)
+
+@Composable internal fun ToolKey.titleText(ime: Boolean = false) = when {
+    command == Command.KEYBOARD && ime -> stringResource(R.string.tool_hide_keyboard)
+    title != null -> stringResource(title)
+    else -> label
+}
+
+@Composable internal fun ToolKey.Face(tint: Color, ime: Boolean = false, compact: Boolean = false) {
+    val title = titleText(ime)
+    val icon = if (command == Command.KEYBOARD && ime) Mark.HIDE_KEYBOARD else mark
+    when {
+        symbol -> Text(if (label.isBlank()) stringResource(if (label == "\n") R.string.tool_return else R.string.tool_space_key) else label,
+            color = tint, fontSize = if (label.isBlank()) 14.sp else 20.sp, maxLines = 1)
+        template -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Glyph(Mark.TEMPLATE, MaterialTheme.colorScheme.primary, Modifier.size(16.dp))
+            Text(title, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+        }
+        icon == null -> Text(title, fontSize = (22 - left.length).sp, fontWeight = FontWeight.Bold, color = tint, maxLines = 1)
+        else -> Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Glyph(icon, tint, Modifier.size(if (compact) 21.dp else 20.dp))
+            if (!compact) Text(title, fontSize = 12.sp, lineHeight = 16.sp, color = tint,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+                fontWeight = if (icon == Mark.BOLD) FontWeight.Bold else FontWeight.Normal,
+                fontStyle = if (icon == Mark.ITALIC) FontStyle.Italic else FontStyle.Normal,
+                textDecoration = if (icon == Mark.STRIKE) TextDecoration.LineThrough else null)
+        }
+    }
+}
+
+@Composable internal fun ToolButtons.Key(item: ToolKey, compact: Boolean = false, number: Int = -1) {
+    val colors = MaterialTheme.colorScheme
+    val active = s.enabled(item)
+    val joystick = item.command == Command.DRAG
+    val fixed = item.command == Command.UNDO
+    val pinned = fixed || item in tools.pins
+    val label = item.titleText(ime)
+    val title = if (item.template) stringResource(R.string.tool_insert, label) else label
+    val tag = when {
+        !compact -> "tool-${item.id}"
+        item.symbol -> "symbol-${if (item.label.isBlank()) stringResource(if (item.label == "\n") R.string.tool_break else R.string.tool_space_key) else item.label}"
+        else -> "pin-${item.id}"
+    }
+    val pinState = stringResource(if (pinned) R.string.tool_pinned else R.string.tool_unpinned)
+    val pinAction = stringResource(if (pinned) R.string.tool_unpin else R.string.tool_pin)
+    val modifier = if (compact) Modifier.widthIn(48.dp, 112.dp).height(48.dp) else Modifier.fillMaxWidth().heightIn(min = 52.dp)
+    val tint = when {
+        !active -> colors.onSurface.copy(.34f)
+        item.symbol && item.label in s.suggestions -> colors.primary
+        item.command == Command.DELETE -> colors.error
+        joystick && extend -> colors.primary
+        else -> colors.onSurface
+    }
+    Box(modifier.clip(RoundedCornerShape(10.dp)).testTag(tag)
+        .semantics {
+            contentDescription = title
+            stateDescription = pinState
+            if (!active) disabled()
+        }.combinedClickable(enabled = !s.blocked && (!fixed || active), role = Role.Button,
+            onLongClickLabel = if (fixed) null else pinAction,
+            onLongClick = if (fixed) null else ({ pin(item) }), onClick = { use(item) })
+        .then(if (joystick && active) Modifier.cursorDrag(host, extend) else Modifier)
+        .padding(horizontal = 3.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
+        item.Face(tint, ime, compact)
+        if (number >= 0) Text(stringResource(R.string.tool_digit, (number + 1) % 10), Modifier.align(Alignment.TopEnd),
+            fontSize = 11.sp, lineHeight = 13.sp, color = colors.primary, fontWeight = FontWeight.Bold)
+    }
+}
+
+/** Travel is relative to the finger. A reversal moves more slowly and throws away forward residue. */
+internal class Travel(private val unit: Float) {
+    private var remainder = 0f
+    private var axisX = true
+    private var previous = 0f
+    private var returning = false
+    fun move(x: Float, y: Float, step: (Direction) -> Unit) {
+        val horizontal = abs(x) >= abs(y)
+        val distance = if (horizontal) x else y
+        if (distance == 0f) return
+        if (axisX != horizontal) {
+            axisX = horizontal
+            previous = 0f
+            remainder = 0f
+            returning = false
+        }
+        if (previous * distance < 0f) {
+            returning = !returning
+            remainder = 0f
+        }
+        previous = distance
+        remainder += distance * if (returning) .58f else 1f
+        val interval = if (horizontal) unit else unit * 1.55f
+        val count = (remainder / interval).toInt()
+        remainder -= count * interval
+        val direction = when {
+            horizontal -> if (count > 0) Direction.RIGHT else Direction.LEFT
+            count > 0 -> Direction.DOWN
+            else -> Direction.UP
+        }
+        repeat(abs(count).coerceAtMost(24)) { step(direction) }
+    }
+}
+
+private fun Modifier.cursorDrag(host: ToolHost, extend: Boolean) = pointerInput(host, extend) {
+    var travel = Travel(12.dp.toPx())
+    detectDragGestures(onDragStart = {
+        host.beginDrag()
+        travel = Travel(12.dp.toPx())
+    }) { change, drag ->
+        change.consume()
+        travel.move(drag.x, drag.y) { host.step(it, extend) }
+    }
+}
+
+private val common = listOf(Command.COPY, Command.PASTE, Command.REDO, Command.FIND,
+    Command.LEFT, Command.RIGHT, Command.EXTEND_LEFT, Command.EXTEND_RIGHT,
+    Command.DRAG, Command.UNDO, Command.ALL, Command.PARAGRAPH, Command.COLLAPSE,
+    Command.LINE_START, Command.LINE_END, Command.FIRST, Command.LAST, Command.RAISE, Command.LOWER,
+    Command.INDENT, Command.OUTDENT, Command.FORMAT, Command.KEYBOARD, Command.DELETE).map { editing[it.ordinal] }
+
+@Composable internal fun ToolPanel(
+    panel: PanelState, buttons: ToolButtons, rows: Int, count: Int, toggleExtend: () -> Unit,
+    edit: (ToolKey?) -> Unit, save: (Toolbox, Int) -> Boolean, quick: () -> Unit,
+) {
+    val tools = buttons.tools
+    val shelf = panel.shelf
+    val colors = MaterialTheme.colorScheme
+    val grid = panel.grids.getValue(shelf)
+    val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+    val unit = when (shelf) { Shelf.SYMBOLS -> 49.dp; Shelf.MARKDOWN -> 60.dp; else -> 64.dp }
+    Column(Modifier.fillMaxWidth()) {
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly) {
+            for (tab in Shelf.entries) {
+                val active = tab == shelf
+                Action(stringResource(tab.label), Modifier.testTag("tool-tab-${tab.name}").semantics { selected = active }
+                    .then(if (active) Modifier.background(colors.primary.copy(.08f), RoundedCornerShape(12.dp)) else Modifier), active) {
+                    panel.shelf = tab
+                }
+            }
+        }
+        key(shelf) {
+            LazyVerticalGrid(GridCells.Adaptive(unit * scale), Modifier.weight(1f).testTag("tool-grid-${shelf.name}"),
+                state = grid, contentPadding = PaddingValues(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                when (shelf) {
+                    Shelf.PINS -> item("manage", span = { GridItemSpan(maxLineSpan) }, contentType = "pins") {
+                        PinEditor(tools, rows, count, save)
+                    }
+                    Shelf.TEMPLATES -> {
+                        item("create", span = { GridItemSpan(maxLineSpan) }, contentType = "create") {
+                            Action(stringResource(R.string.tool_create), Modifier.testTag("template-new").fillMaxWidth(), primary = true) { edit(null) }
+                        }
+                        itemsIndexed(tools.templates, key = { _, item -> item.id }, span = { _, _ -> GridItemSpan(maxLineSpan) },
+                            contentType = { _, _ -> "template" }) { index, item ->
+                            TemplateRow(item, tools, index, { buttons.use(item) }, { buttons.pin(item) }, { edit(item) },
+                                { save(tools.remove(item), count) }, { save(tools.move(item, it, inTemplates = true), count) })
+                        }
+                    }
+                    else -> {
+                        val keys = when (shelf) {
+                            Shelf.SYMBOLS -> punctuation
+                            Shelf.MARKDOWN -> markdown
+                            else -> common
+                        }
+                        if (shelf == Shelf.EDIT) item("quick", contentType = "quick") {
+                            Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("ask-last")
+                                .clip(RoundedCornerShape(10.dp)).combinedClickable(enabled = !buttons.s.blocked,
+                                    role = Role.Button, onClick = quick), contentAlignment = Alignment.Center) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Glyph(Mark.PARTNER, colors.onSurface, Modifier.size(21.dp))
+                                    Text(stringResource(R.string.tool_quick), color = colors.primary, fontSize = 12.sp, lineHeight = 17.sp)
+                                }
+                            }
+                        }
+                        items(keys, key = { it.id }, contentType = { it.id.first() }, span = {
+                            GridItemSpan(if (it.command == Command.DRAG) minOf(maxLineSpan, 3) else 1)
+                        }) { item ->
+                            if (item.command == Command.DRAG) Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.weight(1f)) { buttons.Key(item) }
+                                Action(stringResource(R.string.tool_extend), Modifier.semantics { selected = buttons.extend }
+                                    .testTag("tool-extend").then(if (buttons.extend) Modifier.background(colors.primary.copy(.1f), RoundedCornerShape(10.dp)) else Modifier),
+                                    primary = buttons.extend, onClick = toggleExtend)
+                            } else buttons.Key(item)
+                        }
+                        item("help", span = { GridItemSpan(maxLineSpan) }, contentType = "help") {
+                            Hint(stringResource(if (shelf == Shelf.MARKDOWN && !buttons.s.markdown) R.string.tool_plain_hint else R.string.tool_pin_hint))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

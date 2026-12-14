@@ -17,8 +17,8 @@ internal fun Modifier.keyboardGesture(visibility: (Boolean) -> Unit, firstRowOnl
             if (firstRowOnly && down.position.y > 52.dp.toPx()) return@awaitEachGesture
             var handled = false
             while (true) {
-                val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
-                if (change.id != down.id || !change.pressed) break
+                val change = awaitPointerEvent(PointerEventPass.Main).changes.singleOrNull() ?: break
+                if (change.id != down.id || !change.pressed || !handled && change.isConsumed) break
                 val movement = change.position - down.position
                 if (!handled && abs(movement.x) > viewConfiguration.touchSlop && abs(movement.x) >= abs(movement.y)) break
                 if (!handled && abs(movement.y) >= threshold && abs(movement.y) > abs(movement.x) * 1.6f) {
