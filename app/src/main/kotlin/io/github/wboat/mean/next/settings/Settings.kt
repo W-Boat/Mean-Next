@@ -26,6 +26,19 @@ private enum class Page(val title: String) {
 
 private class Destination(val page: Page, val scroll: ScrollState = ScrollState(0))
 
+private class SettingsNavigation(root: Page) {
+    private var stack by mutableStateOf(listOf(Destination(root)))
+    val current get() = stack.last()
+    var pending by mutableStateOf<(() -> Unit)?>(null)
+    fun open(page: Page) { stack = stack + Destination(page) }
+    fun leave(changed: Boolean, action: () -> Unit) {
+        if (changed) pending = action else action()
+    }
+    fun back(changed: Boolean, action: () -> Unit) {
+        if (stack.size == 1) leave(changed, action) else stack = stack.dropLast(1)
+    }
+}
+
 @Composable
 internal fun Settings(
     prefs: Preferences,
@@ -50,39 +63,27 @@ internal fun Settings(
     val form = remember(prefs, root) { SettingsForm(prefs) }
     val draft = form.draft
     val connection = form.connection()
-    var path by remember(root) { mutableStateOf(listOf(Destination(root))) }
-    val current = path.last()
-    var discard by remember(root) { mutableStateOf<(() -> Unit)?>(null) }
+    val nav = remember(root) { SettingsNavigation(root) }
+    val current = nav.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    fun clearFocus() {
+    val clearFocus: () -> Unit = {
         focus.clearFocus()
         keyboard?.hide()
     }
-    fun open(page: Page) {
-        if (saving) return
-        clearFocus()
-        path = path + Destination(page)
+    val open: (Page) -> Unit = { page ->
+        if (!saving) { clearFocus(); nav.open(page) }
     }
-    fun leave(action: () -> Unit) {
-        if (saving) return
-        clearFocus()
-        if (form.changed) discard = action else action()
+    val back: () -> Unit = {
+        if (!saving) { clearFocus(); nav.back(form.changed, onBack) }
     }
-    fun back() {
-        if (saving) return
-        if (path.size == 1) leave(onBack) else {
-            clearFocus()
-            path = path.dropLast(1)
-        }
-    }
-    BackHandler { back() }
+    BackHandler(onBack = back)
     val canSave = !saving && form.changed && connection.valid && form.styleValid
     // Neither secret input nor local memories and writing preferences belong in the activity state.
     CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
         Column(Modifier.fillMaxSize()) {
             PageBar(
-                title = current.page.title, onBack = { back() },
+                title = current.page.title, onBack = back,
                 action = when {
                     current.page == Page.MEMORY -> ""
                     saving -> "保存中"
@@ -99,9 +100,7 @@ internal fun Settings(
             key(current) {
                 if (current.page == Page.MEMORY) {
                     MemoryPage(mind, !saving, prefs.useMemory, onMind)
-                    return@key
-                }
-                Column(
+                } else Column(
                     Modifier.weight(1f).fillMaxWidth().verticalScroll(current.scroll)
                         .padding(horizontal = 22.dp).padding(bottom = 36.dp),
                 ) {
@@ -132,7 +131,7 @@ internal fun Settings(
                         Page.INPUT -> InputPage(form, !saving)
                         Page.COMPANION -> CompanionPage(
                             form, connection, !saving, mind, reason, privatePaper, onPrivate, quiet,
-                            onQuiet = { leave(onQuiet) }, onConnect = { open(Page.CONNECTION) },
+                            onQuiet = { if (!saving) { clearFocus(); nav.leave(form.changed, onQuiet) } }, onConnect = { open(Page.CONNECTION) },
                             onStyle = { open(Page.STYLE) }, onMemories = { open(Page.MEMORY) },
                         )
                         Page.STYLE -> StylePage(form, connection, !saving, mind, privatePaper, quiet, onMind)
@@ -149,10 +148,11 @@ internal fun Settings(
                 }
             }
         }
-        discard?.let { action ->
-            ConfirmAction("放弃未保存的设置？", "已立即生效的操作会保留。", "放弃修改", { discard = null }) {
-                discard = null
-                action()
+        if (nav.pending != null) {
+            ConfirmAction("放弃未保存的设置？", "已立即生效的操作会保留。", "放弃修改", { nav.pending = null }) {
+                val action = nav.pending
+                nav.pending = null
+                action?.invoke()
             }
         }
     }

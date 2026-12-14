@@ -31,6 +31,10 @@ jobs:
       - run: sdkmanager --channel=3 'platforms;android-37.2' 'build-tools;36.0.0'
       - run: bash gradlew :app:lintDebug --max-workers=2
       - run: bash gradlew :app:testDebugUnitTest --max-workers=2
+      - name: 测试异常时检查设置类的方法签名
+        if: failure()
+        run: |
+          find app/build -name 'SettingsKt.class' -path '*/mean/next/settings/*' -exec javap -private '{}' \;
       - name: 校验 0.3 的二十个宿主场景
         shell: bash
         run: |
