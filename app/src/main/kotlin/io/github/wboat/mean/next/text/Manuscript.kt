@@ -8,12 +8,17 @@ internal data class Patch(val at: Int, val removed: Int, val inserted: String, v
 
 /** Confined to the editor thread. All offsets are UTF-16 offsets, like EditText's. */
 internal class Manuscript(val id: String, initial: String, start: Int, end: Int) {
+    // Store only the inverse delta. The other side is still in the gap buffer until replay.
+    private data class Edit(val inverse: Patch, val afterStart: Int, val afterEnd: Int)
+    private enum class Group { TYPING, BACKSPACE, DELETE, COMPOSITION }
+
     private val body = GapBuffer(initial)
     private var unpaired = countUnpaired(0, body.length)
-    private val history = ArrayDeque<Patch>()
+    private val history = ArrayDeque<Edit>()
+    private val future = ArrayDeque<Edit>()
     private var retained = 0
     private var composing = false
-    private var mergeNext = false
+    private var group: Group? = null
 
     var revision = 0L
         private set
@@ -23,6 +28,7 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
         private set
     val length: Int get() = body.length
     val canUndo: Boolean get() = history.isNotEmpty()
+    val canRedo: Boolean get() = future.isNotEmpty()
     val hasCompleteUtf16: Boolean get() = unpaired == 0
 
     init {
@@ -31,7 +37,38 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
 
     fun snapshot(): String = body.slice(0, length)
 
+    /** Clip inwards so a bounded read never includes half a supplementary character. */
+    fun slice(from: Int, to: Int): String {
+        val a = from.coerceAtLeast(0)
+        val b = to.coerceAtMost(length)
+        if (a >= b) return ""
+        val text = body.slice(if (splitsPair(a)) a + 1 else a, if (splitsPair(b)) b - 1 else b)
+        return if (hasCompleteUtf16 || text.hasCompletePairs()) text else ""
+    }
+
+    /** Bounded by [limit] UTF-16 units, including in a manuscript without line breaks. */
+    fun nearby(limit: Int = 400): String {
+        if (limit <= 0 || !hasCompleteUtf16) return ""
+        var to = end
+        if (to > 0 && body[to - 1].isBreak() && (to == length || body[to].isBreak())) {
+            to--
+            if (to > 0 && body[to] == '\n' && body[to - 1] == '\r') to--
+        }
+        val floor = maxOf(0, to - limit)
+        var from = to
+        while (from > floor && !body[from - 1].isBreak()) from--
+        return slice(from, to)
+    }
+
     fun select(start: Int, end: Int) {
+        val oldStart = this.start
+        val oldEnd = this.end
+        setSelection(start, end)
+        // EditText echoes the caret after change(). An echo must not split a typing run.
+        if (!composing && (oldStart != this.start || oldEnd != this.end)) boundary()
+    }
+
+    private fun setSelection(start: Int, end: Int) {
         val a = start.coerceIn(0, length)
         val b = end.coerceIn(0, length)
         // Expand a range outwards, but keep a caret collapsed before the pair.
@@ -61,31 +98,63 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
 
     /** Keep active through the commit delta, then close on commit or focus loss. */
     fun composition(active: Boolean) {
+        if (active != composing) boundary()
         composing = active
-        if (!active) mergeNext = false
+    }
+
+    /** Call before and after a native paste/cut, even for a single character. */
+    fun boundary() {
+        group = null
     }
 
     /** Mirror the native delta verbatim, even when the IME edits one surrogate at a time. */
     fun change(at: Int, removed: Int, inserted: String) {
         require(at in 0..length && removed in 0..(length - at))
         val caret = at + inserted.length
-        if (removed != inserted.length || !body.matches(at, inserted)) {
-            val incomplete = !hasCompleteUtf16
-            val before = if (incomplete) countUnpaired(at, removed) else 0
-            remember(at, at + removed, inserted.length)
-            body.replace(at, removed, inserted)
-            unpaired += countUnpaired(at, inserted.length) - before
-            revision++
-            // A cancelled composition or reinserted surrogate can restore the original.
-            if ((mergeNext || incomplete) && canUndo) {
-                val last = history.last
-                if (last.removed == last.inserted.length && body.matches(last.at, last.inserted)) {
-                    pop()
-                    mergeNext = false
-                }
-            }
+        if (removed == inserted.length && body.matches(at, inserted)) {
+            select(caret, caret)
+            return
         }
-        select(caret, caret)
+        val kind = when {
+            composing -> Group.COMPOSITION
+            start != end || !hasCompleteUtf16 -> null
+            removed == 0 && at == end && inserted.isTypedCharacter() -> Group.TYPING
+            inserted.isNotEmpty() || removed > DELETE_CHUNK -> null
+            splitsPair(at) || splitsPair(at + removed) || (at until at + removed).any { body[it].isBreak() } -> null
+            at + removed == end -> Group.BACKSPACE
+            at == end -> Group.DELETE
+            else -> null
+        }
+        edit(at, removed, inserted, caret, caret, kind)
+    }
+
+    private fun edit(at: Int, removed: Int, value: String, a: Int, b: Int, kind: Group?) {
+        clear(future)
+        val before = if (hasCompleteUtf16) 0 else countUnpaired(at, removed)
+        val inverse = buildInverse(at, at + removed, value.length, kind)
+        body.replace(at, removed, value)
+        unpaired += countUnpaired(at, value.length) - before
+        revision++
+        setSelection(a, b)
+        // A cancelled composition or reinserted surrogate can restore the original.
+        if (inverse == null || (inverse.removed == inverse.inserted.length && body.matches(inverse.at, inverse.inserted))) {
+            boundary()
+            return
+        }
+        push(history, Edit(inverse, start, end))
+        group = kind
+    }
+
+    /** An isolated command. The new selection is absolute and retains its direction. */
+    fun replace(at: Int, until: Int, value: String, selectStart: Int, selectEnd: Int): Patch? {
+        if (composing || !hasCompleteUtf16 || at !in 0..length || until !in at..length ||
+            splitsPair(at) || splitsPair(until) || !value.hasCompletePairs() ||
+            (until - at == value.length && body.matches(at, value))
+        ) return null
+        val size = length - (until - at) + value.length
+        if (selectStart !in 0..size || selectEnd !in 0..size) return null
+        edit(at, until - at, value, selectStart, selectEnd, null)
+        return Patch(at, until - at, value, start, end)
     }
 
     fun adopt(target: Target, value: String): Patch? {
@@ -95,30 +164,60 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
             value.isEmpty() || value == original || !value.hasCompletePairs()
         ) return null
         composition(false)
-        change(a, b - a, value)
+        val caret = a + value.length
+        edit(a, b - a, value, caret, caret, null)
         return Patch(a, b - a, value, start, end)
     }
 
-    fun undo(): Patch? {
+    fun undo(): Patch? = replay(history, future)
+
+    fun redo(): Patch? = replay(future, history)
+
+    private fun replay(source: ArrayDeque<Edit>, destination: ArrayDeque<Edit>): Patch? {
         composition(false)
-        if (!canUndo) return null
-        val patch = pop()
+        boundary()
+        if (source.isEmpty()) return null
+        val (patch, a, b) = pop(source)
+        if (hasCompleteUtf16 && patch.removed <= MAX_CHARS) {
+            val text = body.slice(patch.at, patch.at + patch.removed)
+            val reverse = Patch(patch.at, patch.inserted.length, text, a, b)
+            push(destination, Edit(reverse, patch.start, patch.end))
+        } else {
+            // A transient half-pair or an oversized paste cannot become a replay destination.
+            clear(destination)
+        }
         body.replace(patch.at, patch.removed, patch.inserted)
         unpaired = 0 // Every history entry starts from a complete UTF-16 state.
         revision++
-        select(patch.start, patch.end)
+        setSelection(patch.start, patch.end)
         return patch
     }
 
-    private fun pop(): Patch = history.removeLast().also { retained -= it.inserted.length }
+    private fun pop(stack: ArrayDeque<Edit>) = stack.removeLast().also { retained -= it.inverse.inserted.length }
 
-    private fun remember(at: Int, until: Int, added: Int) {
+    private fun clear(stack: ArrayDeque<Edit>) {
+        while (stack.isNotEmpty()) pop(stack)
+    }
+
+    private fun push(stack: ArrayDeque<Edit>, edit: Edit) {
+        val cost = edit.inverse.inserted.length
+        while (history.size + future.size >= MAX_EDITS || retained + cost > MAX_CHARS) {
+            val oldest = if (stack.isNotEmpty()) stack else if (stack === history) future else history
+            retained -= oldest.removeFirst().inverse.inserted.length
+        }
+        stack.addLast(edit)
+        retained += cost
+    }
+
+    private fun buildInverse(at: Int, until: Int, added: Int, kind: Group?): Patch? {
         // For overlapping IME replacements, keep the first selection and original middle.
         // Only newly covered text on either side needs to be copied from the buffer.
+        val last = history.peekLast()?.inverse
         val prior = when {
             // Never make an intermediate half-pair an undo destination, even outside IME composition.
-            !hasCompleteUtf16 -> if (canUndo) pop() else return
-            mergeNext && at <= history.last.at + history.last.removed && until >= history.last.at -> pop()
+            !hasCompleteUtf16 -> if (canUndo) pop(history).inverse else return null
+            kind != null && kind == group && last != null && at <= last.at + last.removed && until >= last.at &&
+                (kind == Group.COMPOSITION || last.inserted.length + (until - at) <= DELETE_CHUNK) -> pop(history).inverse
             else -> null
         }
         val left = prior?.at ?: at
@@ -129,29 +228,32 @@ internal class Manuscript(val id: String, initial: String, start: Int, end: Int)
         val extra = (left - from) + (to - right)
         if (extra > MAX_CHARS - middle.length) {
             // Older patches cannot be applied across an edit we cannot undo.
-            history.clear()
-            retained = 0
-            mergeNext = false
-            return
+            clear(history)
+            return null
         }
         val old = when {
             prior == null -> body.slice(at, until)
             extra == 0 -> middle
             else -> body.slice(from, left) + middle + body.slice(right, to)
         }
-        while (history.size >= MAX_EDITS || retained + old.length > MAX_CHARS) {
-            retained -= history.removeFirst().inserted.length
-        }
         val replaced = (to - from) - (until - at) + added
-        history.addLast(Patch(from, replaced, old, prior?.start ?: start, prior?.end ?: end))
-        retained += old.length
-        mergeNext = composing
+        return Patch(from, replaced, old, prior?.start ?: start, prior?.end ?: end)
     }
 
     private companion object {
         const val MAX_EDITS = 128
         const val MAX_CHARS = 256 * 1024
+        // Bound repeated concatenation when a hardware delete key is held for a long time.
+        const val DELETE_CHUNK = 1024
     }
+}
+
+private fun Char.isBreak() = this == '\n' || this == '\r' || this == '\u2028' || this == '\u2029'
+
+private fun String.isTypedCharacter() = when (length) {
+    1 -> !this[0].isBreak() && !this[0].isSurrogate()
+    2 -> this[0].isHighSurrogate() && this[1].isLowSurrogate()
+    else -> false
 }
 
 private fun String.hasCompletePairs(): Boolean {

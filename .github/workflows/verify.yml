@@ -31,11 +31,34 @@ jobs:
       - run: sdkmanager --channel=3 'platforms;android-37.2' 'build-tools;36.0.0'
       - run: bash gradlew :app:lintDebug --max-workers=2
       - run: bash gradlew :app:testDebugUnitTest --max-workers=2
-      - name: 检查五个样机场景
+      - name: 校验 0.3 的二十个宿主场景
+        shell: bash
         run: |
-          for name in 01-start 02-connect 03-proposal 04-library 05-settings; do
-            test -s "app/build/reports/mean-next/$name.png" || exit 1
+          set -euo pipefail
+          cd app/build/reports/mean-next
+          scenes=(
+            01-start 02-connect 03-proposal 04-library 05-settings
+            06-local-cue 07-partner 08-dialogue 09-at-instruction 10-candidates
+            11-solitude 12-quiet-ack 13-quiet 14-history 15-history-preview
+            16-white-paper 17-warm-paper 18-night-paper 19-narrow 20-landscape
+          )
+          for name in "${scenes[@]}"; do
+            test -s "$name.png" || { echo "::error::缺少场景 $name"; exit 1; }
+            file "$name.png" | grep -F 'PNG image data'
           done
+          for pair in '09-at-instruction 10-candidates' '12-quiet-ack 13-quiet' '14-history 15-history-preview' '16-white-paper 17-warm-paper' '17-warm-paper 18-night-paper'; do
+            read -r before after <<< "$pair"
+            if cmp -s "$before.png" "$after.png"; then
+              echo "::error::场景画面未变化 $before 和 $after"
+              exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: MeanNext-scenes-${{ github.sha }}
+          path: app/build/reports/mean-next/*.png
+          if-no-files-found: warn
       - run: bash gradlew :app:assembleDebug --max-workers=2
       - name: 核对独立包
         run: |

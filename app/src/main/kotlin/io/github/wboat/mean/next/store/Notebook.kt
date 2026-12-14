@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
+import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.DataInputStream
@@ -20,7 +21,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-internal data class Draft(val id: String, val text: String, val start: Int, val end: Int, val updated: Long)
+internal data class Draft(
+    val id: String, val text: String, val start: Int, val end: Int, val updated: Long,
+    val first: Int = 0, val offset: Int = 0,
+)
 
 internal data class Head(val id: String, val title: String, val preview: String, val updated: Long)
 
@@ -35,8 +39,27 @@ internal data class Preferences(
     val motion: Boolean = true,
     val serif: Boolean = true,
     val offline: Boolean = false,
+    val warm: Boolean = false,
+    val gap: Int = 0,
+    val strip: Boolean = true,
+    val literalAt: Boolean = false,
+    val mode: Int = 1,
+    val pause: Int = 3,
+    val automatic: Boolean = false,
+    val learning: Boolean = false,
+    val description: String = "",
+    val person: String = "伙伴",
+    val useMemory: Boolean = false,
 ) {
     override fun toString() = "Preferences(redacted)"
+
+    fun validated() = apply {
+        require(size.isFinite() && size > 0 && spacing.isFinite() && spacing > 0)
+        require(gap == 0 || gap == 8)
+        require(mode in 0..2)
+        require(pause == 3 || pause == 8 || pause == 15)
+        require(person.isNotBlank() && person.length <= 32 && description.length <= 500)
+    }
 }
 
 /** Blocking operations. Use one serial IO queue for all access to the notebook. */
@@ -50,10 +73,19 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
     // encrypted header, so even two revisions of the same draft cannot be spliced.
     fun save(draft: Draft) {
         val id = checkedId(draft.id)
-        require(draft.start in 0..draft.text.length && draft.end in 0..draft.text.length)
+        require(draft.validPosition())
         val file = File(root, "$id.draft")
-        if (file.present()) load(id)
+        if (file.present()) {
+            val old = load(id)
+            protectionReason(old.text, draft.text)?.let { protect(old, it) }
+        }
+        val record = encodeDraft(id, draft)
+        write(file, record.prefix, record.body)
+    }
 
+    private data class Record(val prefix: ByteArray, val body: ByteArray)
+
+    private fun encodeDraft(name: String, draft: Draft, metadata: JSONObject = JSONObject()): Record {
         val text = draft.text.encodeToByteArray(throwOnInvalidSequence = true)
         val lines = draft.text.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.iterator()
         val first = if (lines.hasNext()) lines.next().trimStart('#').trimStart() else ""
@@ -63,21 +95,56 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
             lines.hasNext() -> lines.next()
             else -> ""
         }
-        val metadata = JSONObject()
-            .put("title", title.ifEmpty { "未命名" }).put("preview", preview.prefix(100))
+        metadata.put("title", title.ifEmpty { "未命名" }).put("preview", preview.prefix(100))
             .put("updated", draft.updated).put("start", draft.start).put("end", draft.end)
-            .put("bytes", text.size)
-        val header = seal("$id.head", metadata.toString().encodeToByteArray())
-        val body = seal("$id.text", text, header)
-        write(file, ByteBuffer.allocate(4 + header.size).putInt(header.size).put(header).array(), body)
+            .put("first", draft.first).put("offset", draft.offset)
+            .put("length", draft.text.length).put("bytes", text.size)
+        val header = seal("$name.head", metadata.toString().encodeToByteArray(throwOnInvalidSequence = true))
+        val body = seal("$name.text", text, header)
+        return Record(ByteBuffer.allocate(4 + header.size).putInt(header.size).put(header).array(), body)
     }
 
-    fun load(id: String): Draft = readDraft(checkedId(id)) { metadata, header, input ->
-        val text = open("$id.text", input.readBytes(), header).decodeToString(throwOnInvalidSequence = true)
-        val start = metadata.getInt("start")
-        val end = metadata.getInt("end")
-        check(start in 0..text.length && end in 0..text.length)
-        Draft(id, text, start, end, metadata.getLong("updated"))
+    fun load(id: String): Draft = decodeDraft(checkedId(id))
+
+    private fun decodeDraft(id: String, snapshot: Snapshot? = null): Draft = readDraft(id, snapshot) { metadata, header, input ->
+        val name = snapshot?.name ?: id
+        val text = open("$name.text", input.readBytes(), header).decodeToString(throwOnInvalidSequence = true)
+        val draft = Draft(
+            id, text, metadata.getInt("start"), metadata.getInt("end"), metadata.getLong("updated"),
+            metadata.optInt("first"), metadata.optInt("offset"),
+        )
+        if (!draft.validPosition()) throw IOException("Invalid draft position")
+        if (snapshot != null) return@readDraft draft
+        val data = readableOrNull { position(id, draft.updated, header) } ?: return@readDraft draft
+        draft.copy(start = data.int, end = data.int, first = data.int, offset = data.int)
+            .takeIf { it.validPosition() } ?: draft
+    }
+
+    // A full save commits the position with the text. Only a later move needs a sidecar.
+    // Match the authenticated header IV as well, in case two saves have the same timestamp.
+    fun savePosition(id: String, updated: Long, start: Int, end: Int, first: Int, offset: Int) {
+        readDraft(checkedId(id)) { metadata, header, _ ->
+            if (metadata.getLong("updated") != updated) return@readDraft
+            // 0.1 headers contain only a UTF-8 byte count. Recheck against the text on load.
+            val length = metadata.optInt("length", metadata.getInt("bytes"))
+            require(start in 0..length && end in 0..length && first in 0..length)
+            position(id, updated, header) // Never overwrite a corrupt record.
+            val bytes = ByteBuffer.allocate(POSITION_BYTES).putLong(updated).put(header, 0, IV_BYTES)
+                .putInt(start).putInt(end).putInt(first).putInt(offset).array()
+            val name = "$id.position"
+            write(File(root, name), seal(name, bytes))
+        }
+    }
+
+    private fun position(id: String, updated: Long, header: ByteArray): ByteBuffer? {
+        val name = "$id.position"
+        val file = File(root, name)
+        if (!file.present()) return null
+        if (file.length() != (POSITION_BYTES + OVERHEAD).toLong()) throw IOException("Invalid position length")
+        val data = ByteBuffer.wrap(open(name, AtomicFile(file).readFully()))
+        if (data.long != updated) return null
+        for (i in 0 until IV_BYTES) if (data.get() != header[i]) return null
+        return data
     }
 
     fun list(): List<Head> = scan(strict = true).first
@@ -113,18 +180,74 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
         return heads to (names.size - heads.size)
     }
 
-    private fun <T> readDraft(id: String, read: (JSONObject, ByteArray, DataInputStream) -> T): T =
-        AtomicFile(File(root, "$id.draft")).openRead().use { stream ->
-            val input = DataInputStream(stream)
-            val size = input.readInt()
-            if (size !in OVERHEAD..4096) throw IOException("Invalid draft header")
-            val header = ByteArray(size).also { input.readFully(it) }
-            val metadata = JSONObject(open("$id.head", header).decodeToString())
-            if (stream.channel.size() != 4L + size + metadata.getLong("bytes") + OVERHEAD) {
-                throw IOException("Invalid draft length")
-            }
-            read(metadata, header, input)
+    private fun <T> readDraft(
+        id: String, snapshot: Snapshot? = null, read: (JSONObject, ByteArray, DataInputStream) -> T,
+    ): T = AtomicFile(snapshot?.file ?: File(root, "$id.draft")).openRead().use { stream ->
+        val input = DataInputStream(stream)
+        val size = input.readInt()
+        if (size !in OVERHEAD..4096) throw IOException("Invalid draft header")
+        val header = ByteArray(size).also { input.readFully(it) }
+        val metadata = JSONObject(open("${snapshot?.name ?: id}.head", header).decodeToString())
+        if (stream.channel.size() != 4L + size + metadata.getLong("bytes") + OVERHEAD) {
+            throw IOException("Invalid draft length")
         }
+        read(metadata, header, input)
+    }
+
+    private val history by lazy {
+        key // Resolve the key before creating the first directory inside an empty notebook.
+        Files.createDirectories(File(root, "history").toPath()).toFile()
+    }
+
+    private fun snapshots(): List<Snapshot> = history.entries().mapNotNull { filename ->
+        if (!filename.endsWith(".version")) return@mapNotNull null
+        val name = filename.removeSuffix(".version")
+        if ('.' !in name) return@mapNotNull null
+        readableOrNull { Snapshot(history, checkedId(name.substringBefore('.')), checkedId(name.substringAfter('.'))) }
+    }
+
+    private fun versions(id: String, files: List<Snapshot>): List<Version> = files.filter { it.id == id }
+        .mapNotNull { snapshot ->
+            readableOrNull {
+                readDraft(id, snapshot) { data, _, _ ->
+                    Version(snapshot.key, data.getString("title"), data.getLong("time"),
+                        data.getString("reason"), data.getString("preview"))
+                }
+            }
+        }.sortedByDescending { it.time }
+
+    fun versions(id: String): List<Version> = versions(checkedId(id), snapshots())
+
+    fun readVersion(id: String, key: String): Draft =
+        decodeDraft(checkedId(id), Snapshot(history, id, checkedId(key)))
+
+    fun protect(draft: Draft, reason: String) {
+        val id = checkedId(draft.id)
+        require(draft.validPosition())
+        if (draft.text.isEmpty()) return
+        if (draft.text.length > HISTORY_BYTES) throw IOException("Snapshot exceeds history capacity")
+        val files = snapshots()
+        val last = versions(id, files).firstOrNull()
+        val time = maxOf(System.currentTimeMillis(), (last?.time ?: 0L) + 1)
+        val label = reason.prefix(80)
+        var merge: String? = null
+        val previous = last?.let { readableOrNull { readVersion(id, it.key) } }
+        if (last != null && previous != null) {
+            if (previous == draft) return
+            // The editor may already have protected a more recent, unsaved revision before save() runs.
+            val consecutive = last.reason == label && time - last.time <= 60_000 && previous.updated <= draft.updated
+            if (previous.text == draft.text || (consecutive && similar(previous.text, draft.text))) merge = last.key
+        }
+        val target = Snapshot(history, id, UUID.randomUUID().toString())
+        val metadata = JSONObject().put("reason", label).put("time", time)
+        val record = encodeDraft(target.name, draft, metadata)
+        val retire = retirementPlan(files, id, merge, record.prefix.size.toLong() + record.body.size) {
+            (it.id == id && it.key == merge) || readableOrNull { decodeDraft(it.id, it) } != null
+        }
+        // Never evict a prior copy to make room for a write which might fail.
+        write(target.file, record.prefix, record.body)
+        for (old in retire) Files.delete(old.file.toPath())
+    }
 
     fun preferences(): Preferences {
         val data = JSONObject(readSetting("preferences") ?: return Preferences())
@@ -133,17 +256,47 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
             size = data.getDouble("size").toFloat(), spacing = data.getDouble("spacing").toFloat(),
             dark = data.getBoolean("dark"), breathe = data.getBoolean("breathe"), motion = data.getBoolean("motion"),
             serif = data.getBoolean("serif"), offline = data.getBoolean("offline"),
-        )
+            warm = data.flag("warm"), gap = data.number("gap", 0), strip = data.flag("strip", true),
+            literalAt = data.flag("literalAt"), mode = data.number("mode", 1), pause = data.number("pause", 3),
+            automatic = data.flag("automatic"), learning = data.flag("learning"),
+            description = data.string("description", ""), person = data.string("person", "伙伴"),
+            useMemory = data.flag("useMemory"),
+        ).validated()
     }
 
     fun setPreferences(value: Preferences) {
+        value.validated()
         preferences() // Refuse to replace unreadable settings, even if the UI has defaults.
         val data = JSONObject()
             .put("endpoint", value.endpoint).put("model", value.model).put("apiKey", value.apiKey)
             .put("size", value.size.toDouble()).put("spacing", value.spacing.toDouble())
             .put("dark", value.dark).put("breathe", value.breathe).put("motion", value.motion)
             .put("serif", value.serif).put("offline", value.offline)
+            .put("warm", value.warm).put("gap", value.gap).put("strip", value.strip)
+            .put("literalAt", value.literalAt).put("mode", value.mode).put("pause", value.pause)
+            .put("automatic", value.automatic).put("learning", value.learning)
+            .put("description", value.description).put("person", value.person).put("useMemory", value.useMemory)
         writeSetting("preferences", data.toString())
+    }
+
+    fun saveMind(json: String) {
+        JSONObject(json)
+        loadMind()
+        writeSetting("mind", json)
+    }
+
+    fun loadMind(): String? = readSetting("mind")?.also { JSONObject(it) }
+
+    fun privatePapers(): Set<String> {
+        val data = JSONArray(readSetting("private") ?: return emptySet())
+        return buildSet { for (i in 0 until data.length()) add(checkedId(data.getString(i))) }
+    }
+
+    fun setPrivatePapers(ids: Set<String>) {
+        privatePapers()
+        val data = JSONArray()
+        for (id in ids) data.put(checkedId(id))
+        writeSetting("private", data.toString())
     }
 
     fun lastId(): String? = readSetting("last")?.let { checkedId(it) }
@@ -185,6 +338,28 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
 
 private const val IV_BYTES = 12
 private const val OVERHEAD = IV_BYTES + 16
+private const val POSITION_BYTES = 8 + IV_BYTES + 4 * 4
+
+private fun Draft.validPosition() = start in 0..text.length && end in 0..text.length && first in 0..text.length
+
+private inline fun <T> readableOrNull(read: () -> T): T? = try {
+    read()
+} catch (failure: Exception) {
+    when (failure) {
+        is AEADBadTagException, is IOException, is JSONException, is IllegalArgumentException -> null
+        else -> throw failure
+    }
+}
+
+// Missing fields are legacy defaults. An unexpected type must never turn on network access or learning.
+private fun JSONObject.flag(name: String, fallback: Boolean = false): Boolean =
+    if (!has(name)) fallback else get(name) as? Boolean ?: throw JSONException(name)
+
+private fun JSONObject.number(name: String, fallback: Int): Int =
+    if (!has(name)) fallback else get(name) as? Int ?: throw JSONException(name)
+
+private fun JSONObject.string(name: String, fallback: String): String =
+    if (!has(name)) fallback else get(name) as? String ?: throw JSONException(name)
 
 private fun androidKey(root: File): SecretKey {
     val alias = "io.github.wboat.mean.next.notebook.v1"

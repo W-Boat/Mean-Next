@@ -46,11 +46,15 @@ private val night = darkColorScheme(
     secondaryContainer = Color(0xff253857), onSecondaryContainer = Color(0xffc0d3ff), error = Color(0xffffafa8),
 )
 
-@Composable internal fun NextTheme(dark: Boolean, content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = if (dark) night else light, content = content)
+private val ivory = light.copy(background = Color(0xfffffcf7), surface = Color(0xfffffcf7),
+    onBackground = Color(0xff302c29), onSurface = Color(0xff302c29), onSurfaceVariant = Color(0xff69625c),
+    outlineVariant = Color(0xffe5e0dc), surfaceVariant = Color(0xfff5f0ea), surfaceContainerLow = Color(0xfff5f0ea))
+
+@Composable internal fun NextTheme(dark: Boolean, warm: Boolean = false, content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = when { dark -> night; warm -> ivory; else -> light }, content = content)
 }
 
-internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, EXPORT, ARROW, SEND, STOP }
+internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, REDO, EXPORT, ARROW, SEND, STOP, MOON }
 
 @Composable internal fun Glyph(mark: Mark, color: Color, modifier: Modifier = Modifier) {
     Canvas(modifier.size(22.dp)) {
@@ -75,6 +79,14 @@ internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, EXPORT, ARROW, SE
                 Mark.UNDO -> path {
                     moveTo(9f,4f); lineTo(3f,10f); lineTo(9f,16f); moveTo(3f,10f); lineTo(14f,10f)
                     cubicTo(22f,10f,22f,20f,15f,20f)
+                }
+                Mark.REDO -> path {
+                    moveTo(15f,4f); lineTo(21f,10f); lineTo(15f,16f); moveTo(21f,10f); lineTo(10f,10f)
+                    cubicTo(2f,10f,2f,20f,9f,20f)
+                }
+                Mark.MOON -> path {
+                    moveTo(10f,2.5f); cubicTo(-2f,5f,1f,22f,13f,21f)
+                    quadraticTo(19f,20.5f,21f,14f); cubicTo(14f,16f,8f,10f,10f,2.5f); close()
                 }
                 Mark.EXPORT -> path {
                     moveTo(4f,13f); lineTo(4f,21f); lineTo(20f,21f); lineTo(20f,13f)

@@ -1,0 +1,65 @@
+package io.github.wboat.mean.next.editor
+
+import android.graphics.Paint
+import android.text.Editable
+import android.text.NoCopySpan
+import android.text.Spanned
+import android.text.style.LineHeightSpan
+
+/** LineHeightSpan is a WrapTogetherSpan. A document-wide span forces a full reflow on every edit. */
+internal class ParagraphGaps {
+    private class Gap(val pixels: Int) : LineHeightSpan, NoCopySpan {
+        override fun chooseHeight(text: CharSequence, start: Int, end: Int, spanstartv: Int, v: Int, fm: Paint.FontMetricsInt) {
+            if (end <= start || text[end - 1] != '\n') return
+            fm.descent += pixels
+            fm.bottom += pixels
+        }
+    }
+
+    private var pixels = 0
+    private var active = false
+
+    fun configure(text: Editable, value: Int) {
+        if (pixels == value) return
+        pixels = value
+        reset(text)
+    }
+
+    fun reset(text: Editable) {
+        if (active) clear(text)
+        if (pixels == 0 || text.length > MAX_LENGTH || text.count { it == '\n' } > MAX_BREAKS) return
+        active = true
+        update(text, 0, text.length)
+    }
+
+    fun update(text: Editable, at: Int, count: Int) {
+        if (!active) return
+        if (text.length > MAX_LENGTH) return clear(text)
+        // A previously trailing newline can become an interior one and vice versa.
+        val from = maxOf(0, at - 1)
+        val limit = minOf(text.length, at + count + 1)
+        for (span in text.getSpans(from, limit, Gap::class.java)) {
+            val i = text.getSpanStart(span)
+            if (text.getSpanEnd(span) != i + 1 || !isBreak(text, i)) text.removeSpan(span)
+        }
+        var remaining = -1
+        for (i in from until limit) {
+            if (!isBreak(text, i) || text.getSpans(i, i + 1, Gap::class.java).isNotEmpty()) continue
+            if (remaining < 0) remaining = MAX_BREAKS - text.getSpans(0, text.length, Gap::class.java).size
+            if (remaining-- <= 0) return clear(text)
+            text.setSpan(Gap(pixels), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+    }
+
+    private fun isBreak(text: CharSequence, i: Int) = i > 0 && i < text.lastIndex && text[i] == '\n' && text[i - 1] != '\n'
+
+    private fun clear(text: Editable) {
+        active = false
+        for (span in text.getSpans(0, text.length, Gap::class.java)) text.removeSpan(span)
+    }
+
+    private companion object {
+        const val MAX_LENGTH = 24_000
+        const val MAX_BREAKS = 512
+    }
+}

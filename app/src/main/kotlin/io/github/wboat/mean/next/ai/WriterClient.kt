@@ -1,6 +1,7 @@
 package io.github.wboat.mean.next.ai
 
 import java.io.InputStream
+import java.io.InputStreamReader
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
@@ -13,14 +14,11 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
-import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.RequestBody
-import okio.BufferedSink
-import org.json.JSONArray
 import org.json.JSONException
 import org.json.JSONObject
+import org.json.JSONTokener
 
 internal class WriterFailure(message: String) : Exception(message)
 
@@ -48,7 +46,7 @@ internal class WriterClient {
         .callTimeout(3, TimeUnit.MINUTES)
         .build()
 
-    // One explicit send owns one collection. Re-subscribing must never resend the text.
+    // One authorized send owns one collection. Re-subscribing must never resend the text.
     fun stream(
         endpoint: String,
         model: String,
@@ -56,6 +54,11 @@ internal class WriterClient {
         selected: String,
         instruction: String,
         rewrite: Boolean,
+        kind: String = if (rewrite) "改写" else "讨论",
+        style: String = "短答",
+        parent: String = "",
+        guidance: String = "",
+        automatic: Boolean = false,
     ): Flow<String> {
         val started = AtomicBoolean()
         return channelFlow<String> {
@@ -67,16 +70,10 @@ internal class WriterClient {
             if (apiKey.length !in 1..4096 || apiKey.any { it !in '!'..'~' }) {
                 throw WriterFailure("请检查 API 密钥。")
             }
-            if (selected.length > 16384 || (rewrite && selected.isBlank())) {
-                throw WriterFailure("请选择 1 至 16384 个字符。")
-            }
-            if (instruction.length !in 1..4096 || instruction.isBlank()) {
-                throw WriterFailure("请输入 1 至 4096 个字符的指令。")
-            }
             val request = Request.Builder().url(url)
                 .header("Authorization", "Bearer $apiKey")
                 .header("Accept", "text/event-stream")
-                .post(writerBody(model, selected, instruction, rewrite))
+                .post(writerBody(model, selected, instruction, rewrite, kind, style, parent, guidance, automatic))
                 .build()
             val call = client.newCall(request)
             try {
@@ -111,33 +108,18 @@ internal class WriterClient {
     }
 }
 
-internal fun writerBody(model: String, selected: String, instruction: String, rewrite: Boolean): RequestBody {
-    val rule = if (rewrite) "只输出可直接替换选文的改写正文。" else "直接用纯文本回答用户的问题。"
-    val user = if (selected.isBlank()) instruction else "指令：\n$instruction\n\n选文：\n$selected"
-    val messages = JSONArray()
-        .put(JSONObject().put("role", "system").put("content", rule))
-        .put(JSONObject().put("role", "user").put("content", user))
-    val bytes = JSONObject().put("model", model).put("stream", true).put("messages", messages)
-        .toString().toByteArray(Charsets.UTF_8)
-    return object : RequestBody() {
-        override fun contentType() = "application/json; charset=utf-8".toMediaType()
-        override fun contentLength() = bytes.size.toLong()
-        // Also forbid HTTP follow-ups that would replay a POST, e.g. 503 with Retry-After: 0.
-        override fun isOneShot() = true
-        override fun writeTo(sink: BufferedSink) { sink.write(bytes) }
-    }
-}
-
 private const val MAX_EVENT = 256 * 1024
 private const val BAD_STREAM = "服务返回的流式内容无效。"
 
+// Emissions are previews. Only a normal return after [DONE] or finish_reason=stop permits adoption.
 internal suspend fun readWriterStream(input: InputStream, emit: suspend (String) -> Unit) {
-    val reader = input.reader(Charsets.UTF_8).buffered()
+    val reader = InputStreamReader(input, Charsets.UTF_8.newDecoder()).buffered()
     val line = StringBuilder()
     val data = StringBuilder()
     var received = 0
     var output = 0
     var hasText = false
+    var pendingHighSurrogate = false
     var previousCR = false
 
     suspend fun dispatch(): Boolean {
@@ -147,20 +129,40 @@ internal suspend fun readWriterStream(input: InputStream, emit: suspend (String)
         if (payload.isEmpty()) return false
         if (payload == "[DONE]") return true
         val chunk = try {
-            JSONObject(payload)
+            val tokens = JSONTokener(payload)
+            val value = tokens.nextValue() as? JSONObject ?: throw WriterFailure(BAD_STREAM)
+            if (tokens.nextClean() != '\u0000') throw WriterFailure(BAD_STREAM)
+            value
         } catch (_: JSONException) {
             throw WriterFailure(BAD_STREAM)
         }
         if (!chunk.isNull("error")) throw WriterFailure("服务未能完成请求。")
         val choices = chunk.optJSONArray("choices") ?: throw WriterFailure(BAD_STREAM)
         if (choices.length() == 0) return false // Usage only.
-        val choice = choices.optJSONObject(0) ?: throw WriterFailure(BAD_STREAM)
-        if (choice.optInt("index", 0) != 0) return false
+        var primary: JSONObject? = null
+        for (i in 0 until choices.length()) {
+            val item = choices.optJSONObject(i) ?: throw WriterFailure(BAD_STREAM)
+            val index = if (item.has("index")) {
+                item.opt("index").toString().toIntOrNull() ?: throw WriterFailure(BAD_STREAM)
+            } else i
+            if (index != 0) continue
+            if (primary != null) throw WriterFailure(BAD_STREAM)
+            primary = item
+        }
+        val choice = primary ?: return false
         val delta = choice.optJSONObject("delta")
+        if (delta == null && !choice.isNull("delta")) throw WriterFailure(BAD_STREAM)
+        if (delta != null && (!delta.isNull("refusal") || !delta.isNull("function_call") ||
+                (!delta.isNull("tool_calls") && delta.optJSONArray("tool_calls")?.length() != 0))
+        ) throw WriterFailure("服务未能完整返回正文。")
         if (delta != null && !delta.isNull("content")) {
             val text = delta.opt("content") as? String ?: throw WriterFailure(BAD_STREAM)
             output += text.length
-            if (output > 65536) throw WriterFailure("回复过长，请缩小选文范围。")
+            if (output > MAX_REPLY) throw WriterFailure("回复过长，请缩小选文范围。")
+            for (char in text) {
+                if (pendingHighSurrogate != char.isLowSurrogate()) throw WriterFailure(BAD_STREAM)
+                pendingHighSurrogate = char.isHighSurrogate()
+            }
             if (text.isNotBlank()) hasText = true
             if (text.isNotEmpty()) emit(text)
         }
@@ -197,5 +199,7 @@ internal suspend fun readWriterStream(input: InputStream, emit: suspend (String)
             throw WriterFailure("连接提前结束，回复可能不完整。")
         }
     }
+    currentCoroutineContext().ensureActive()
+    if (pendingHighSurrogate) throw WriterFailure(BAD_STREAM)
     if (!hasText) throw WriterFailure("服务没有返回正文。")
 }
