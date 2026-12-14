@@ -1,0 +1,58 @@
+name: Mean Next · 样机验证
+on:
+  workflow_dispatch:
+    inputs:
+      candidate_sha:
+        description: 待验证提交的完整 SHA
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - name: 核对提交
+        env:
+          EXPECTED: ${{ inputs.candidate_sha }}
+        run: test "$EXPECTED" = "$GITHUB_SHA"
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@03ad4de0992f5dab5e18fcb136590ce7c4a0ac95
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@3f131e8634966bd73d06cc69884922b02e6faf92
+      - uses: android-actions/setup-android@40fd30fb8d7440372e1316f5d1809ec01dcd3699
+        with:
+          packages: ''
+      - run: sdkmanager --channel=3 'platforms;android-37.2' 'build-tools;36.0.0'
+      - run: bash gradlew :app:lintDebug --max-workers=2
+      - run: bash gradlew :app:testDebugUnitTest --max-workers=2
+      - name: 检查五个样机场景
+        run: |
+          for name in 01-start 02-connect 03-proposal 04-library 05-settings; do
+            test -s "app/build/reports/mean-next/$name.png" || exit 1
+          done
+      - run: bash gradlew :app:assembleDebug --max-workers=2
+      - name: 核对独立包
+        run: |
+          set -euo pipefail
+          cd app/build/outputs/apk/debug
+          test "$(apkanalyzer manifest application-id app-debug.apk)" = io.github.wboat.mean.next
+          echo "$GITHUB_SHA" > COMMIT
+          sha256sum app-debug.apk > SHA256SUMS
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: MeanNext-debug-${{ github.sha }}
+          path: app/build/outputs/apk/debug/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: always()
+        with:
+          name: reports-${{ github.sha }}
+          path: |
+            app/build/reports/
+            app/build/test-results/

@@ -1,0 +1,6 @@
+* text=auto
+gradlew text eol=lf
+*.kt text eol=lf
+*.kts text eol=lf
+*.otf binary
+*.jar binary

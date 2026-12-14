@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name" translatable="false">Mean Next</string>
+    <color name="paper">#FFFFFF</color>
+    <style name="Theme.MeanNext" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/paper</item>
+        <item name="android:windowSplashScreenBackground">@color/paper</item>
+        <item name="android:colorAccent">#234EAB</item>
+        <item name="android:allowUndo">false</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

@@ -1,0 +1,143 @@
+package io.github.wboat.mean.next.editor
+
+import android.animation.ValueAnimator
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.os.SystemClock
+import android.view.View
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.max
+import kotlin.math.roundToInt
+
+/** Exact critically damped solution in milliseconds. Retarget without zeroing velocity. */
+internal class CaretAxis {
+    var position = 0f
+        private set
+    private var velocity = 0f
+
+    fun snap(target: Float) {
+        position = target
+        velocity = 0f
+    }
+
+    fun step(target: Float, elapsed: Long): Boolean {
+        val distance = position - target
+        val rate = .057f
+        val slope = velocity + rate * distance
+        val decay = exp(-rate * elapsed)
+        position = target + (distance + slope * elapsed) * decay
+        velocity = (velocity - rate * slope * elapsed) * decay
+        if (abs(position - target) > .1f || abs(velocity) > .005f) return true
+        snap(target)
+        return false
+    }
+}
+
+/** Coordinates are in the EditText's scrolled content, like Layout and onDraw. */
+internal class PaperCaret(private val host: PaperEdit) {
+    private val dp = host.resources.displayMetrics.density
+    private val brush = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val x = CaretAxis()
+    private val y = CaretAxis()
+    private var ink = host.currentTextColor
+    private var paper = Color.WHITE
+    private var breathe = true
+    private var motion = true
+    private var lastFrame = -1L
+    private var settled = -1L
+    private var lastOffset = -1
+    private var dirtyLeft = 0
+    private var dirtyTop = 0
+    private var dirtyRight = 0
+    private var dirtyBottom = 0
+    private val tick = Runnable {
+        host.postInvalidateOnAnimation(dirtyLeft, dirtyTop, dirtyRight, dirtyBottom)
+    }
+
+    fun style(ink: Int, paper: Int, breathe: Boolean, motion: Boolean) {
+        if (this.ink == ink && this.paper == paper && this.breathe == breathe && this.motion == motion) return
+        this.ink = ink
+        this.paper = paper
+        this.breathe = breathe
+        this.motion = motion
+        reset()
+    }
+
+    fun reset() {
+        stop()
+        host.invalidate()
+    }
+
+    private fun stop() {
+        host.removeCallbacks(tick)
+        lastFrame = -1L
+        settled = -1L
+        lastOffset = -1
+    }
+
+    fun draw(canvas: Canvas) {
+        val layout = host.layout ?: return stop()
+        val offset = host.selectionEnd
+        val focused = host.isFocused && host.hasWindowFocus()
+        if ((!focused && host.length() != 0) || !host.isEnabled || !host.isShown ||
+            host.windowVisibility != View.VISIBLE || offset !in 0..layout.text.length ||
+            offset != host.selectionStart
+        ) return stop()
+
+        val line = layout.getLineForOffset(offset)
+        val em = host.textSize
+        val halfWidth = max(3f * dp, .117f * em) / 2f
+        val halfHeight = .54f * em
+        val targetX = host.compoundPaddingLeft + layout.getPrimaryHorizontal(offset)
+        // Exclude the extra line spacing below the baseline, including on the final line.
+        val targetY = host.extendedPaddingTop + layout.getLineBaseline(line) +
+            (host.paint.ascent() + host.paint.descent()) * .5f
+        if (targetY + halfHeight < host.scrollY || targetY - halfHeight > host.scrollY + host.height ||
+            targetX + halfWidth < host.scrollX || targetX - halfWidth > host.scrollX + host.width
+        ) return stop()
+
+        val now = SystemClock.uptimeMillis()
+        val animate = focused && motion && ValueAnimator.areAnimatorsEnabled()
+        val moving = if (!animate || lastFrame < 0 || abs(y.position - targetY) > host.height) {
+            x.snap(targetX)
+            y.snap(targetY)
+            false
+        } else {
+            // Idle views have no frame callbacks. Start a new movement on the first draw.
+            val elapsed = if (settled >= 0L) 0L else now - lastFrame
+            val movingX = x.step(targetX, elapsed)
+            val movingY = y.step(targetY, elapsed)
+            movingX || movingY
+        }
+        lastFrame = now
+        if (moving) settled = -1L else if (settled < 0L || lastOffset != offset) settled = now
+        lastOffset = offset
+
+        val resting = animate && breathe && !moving
+        val phase = if (resting) now - settled - 180L else -1L
+        val strength = if (phase > 0) .68 + .32 * cos(2 * PI * (phase % 1600) / 1600) else 1.0
+        val left = x.position - halfWidth
+        val right = x.position + halfWidth
+        val top = y.position - halfHeight
+        val bottom = y.position + halfHeight
+        brush.color = ink
+        brush.alpha = (Color.alpha(ink) * strength).roundToInt()
+        canvas.drawRoundRect(left, top, right, bottom, dp, dp, brush)
+        brush.color = paper
+        canvas.drawRect(left + dp, top + dp, right - dp, bottom - dp, brush)
+
+        host.removeCallbacks(tick)
+        if (!moving && !resting) return
+        dirtyLeft = floor(left - host.scrollX).toInt() - 1
+        dirtyTop = floor(top - host.scrollY).toInt() - 1
+        dirtyRight = ceil(right - host.scrollX).toInt() + 1
+        dirtyBottom = ceil(bottom - host.scrollY).toInt() + 1
+        if (moving) tick.run() else host.postDelayed(tick, if (phase < 0) -phase else 24L)
+    }
+}
