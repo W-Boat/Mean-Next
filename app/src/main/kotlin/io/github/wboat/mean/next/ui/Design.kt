@@ -116,7 +116,7 @@ internal enum class Mark { BACK, BOOK, ADD, CLOSE, GEAR, UNDO, EXPORT, ARROW, SE
 }
 
 @Composable internal fun ToggleRow(title: String, checked: Boolean, detail: String = "", enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(checked, enabled, Role.Switch, onChange),
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         RowText(title, detail)
         val colors = MaterialTheme.colorScheme
