@@ -49,6 +49,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.widget.doAfterTextChanged
 import io.github.wboat.mean.next.R
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -69,7 +70,7 @@ import kotlin.math.roundToInt
         closing = true
         s.pauseChat(q)
         scope.launch {
-            if (motion) exit.animateTo(1f, tween(145, easing = FastOutSlowInEasing))
+            if (motion) exit.animateTo(1f, tween(115, easing = FastOutLinearInEasing))
             if (s.question === q) {
                 if (skip) s.skip(q) else s.dismissQuestion()
             }
@@ -77,8 +78,7 @@ import kotlin.math.roundToInt
     }
     BoxWithConstraints(modifier.fillMaxWidth().testTag("inline").graphicsLayer {
         transformOrigin = TransformOrigin(0f, 0f)
-        translationY = -10.dp.toPx() * exit.value
-        scaleY = 1f - .24f * exit.value
+        translationY = -6.dp.toPx() * exit.value
         alpha = 1f - exit.value
     }) {
         val short = maxHeight < 154.dp
@@ -190,17 +190,14 @@ import kotlin.math.roundToInt
     val fade = remember { Animatable(0f) }
     var done by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        fade.animateTo(1f, tween(180, easing = FastOutSlowInEasing))
+        fade.animateTo(1f, tween(145, easing = Settle))
         done = true
     }
     if (!done) Text(text, style = body, color = MaterialTheme.colorScheme.onSurface, maxLines = 3,
         modifier = Modifier.clearAndSetSemantics { }.padding(top = 6.dp).graphicsLayer {
             val t = fade.value
-            transformOrigin = TransformOrigin(0f, .5f)
-            scaleY = 1f - .96f * t
-            scaleX = 1f - .28f * t
-            translationY = -7.dp.toPx() * t
-            alpha = 1f - t * t
+            translationY = -8.dp.toPx() * t
+            alpha = 1f - t
         })
 }
 
@@ -622,16 +619,20 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     modifier: Modifier, key: Any, motion: Boolean, enabled: Boolean, rightLabel: String, leftLabel: String,
     right: () -> Unit, left: () -> Unit, content: @Composable (Modifier) -> Unit,
 ) {
-    val dx = remember(key) { mutableFloatStateOf(0f) }
+    val dx = remember(key, enabled, motion) { mutableFloatStateOf(0f) }
+    val scope = rememberCoroutineScope()
     val anchor = remember(key) { mutableIntStateOf(0) }
-    var cue by remember(key) { mutableIntStateOf(0) }
+    var cue by remember(dx) { mutableIntStateOf(0) }
     val view = LocalView.current
     val save by rememberUpdatedState(right)
     val discard by rememberUpdatedState(left)
-    val gestures = if (!enabled) Modifier else Modifier.pointerInput(key, view) {
+    val gestures = if (!enabled) Modifier else Modifier.pointerInput(dx, view) {
+        var returning: Job? = null
         val swipe = 48.dp.toPx()
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
+            returning?.cancel()
+            val origin = dx.floatValue
             var dragging = false
             var signalled = false
             anchor.intValue = down.position.y.roundToInt()
@@ -647,7 +648,10 @@ internal class InstructionEdit(context: Context) : EditText(context) {
                     if (dragging) {
                         change.consume()
                         if (abs(delta.y) > abs(delta.x) * 1.4f && abs(delta.y) > viewConfiguration.touchSlop) break
-                        dx.floatValue = delta.x
+                        // Keep the commit threshold tied to this finger, independent of the artwork's return.
+                        val raw = delta.x + origin
+                        val excess = (abs(raw) - swipe).coerceAtLeast(0f)
+                        dx.floatValue = raw.coerceIn(-swipe, swipe) + kotlin.math.sign(raw) * swipe * excess / (swipe + excess)
                         val armed = abs(delta.x) >= swipe
                         cue = when {
                             abs(delta.x) < viewConfiguration.touchSlop -> 0
@@ -667,12 +671,18 @@ internal class InstructionEdit(context: Context) : EditText(context) {
                         break
                     }
                 }
-            } finally { dx.floatValue = 0f; cue = 0 }
+            } finally {
+                cue = 0
+                val from = dx.floatValue
+                if (!motion || from == 0f) dx.floatValue = 0f else returning = scope.launch {
+                    animate(from, 0f, animationSpec = tween(155, easing = Settle)) { value, _ -> dx.floatValue = value }
+                }
+            }
         }
     }.graphicsLayer {
         if (motion) {
-            translationX = dx.floatValue * .6f
-            alpha = (1f - abs(dx.floatValue) / 235.dp.toPx()).coerceIn(.3f, 1f)
+            translationX = dx.floatValue * .72f
+            alpha = (1f - abs(dx.floatValue) / 265.dp.toPx()).coerceIn(.62f, 1f)
         }
     }
     Box(modifier) {
@@ -705,8 +715,8 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     val text = q.answer
     if (text.isEmpty()) return
     val ink = MaterialTheme.colorScheme.primary
-    if (!motion) {
-        Text(text, style = body, color = ink)
+    if (!motion || text.length > 512) {
+        Text(text, Modifier.padding(vertical = 6.dp), style = body, color = ink)
         return
     }
     // Animate only the newly received graphemes. Earlier lines retain their positions and layout.
@@ -721,7 +731,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
         start = if (chars.isBoundary(boundary)) boundary else chars.preceding(boundary).coerceAtLeast(0)
         previous = text.length
         fall.snapTo(0f)
-        fall.animateTo(1f, tween(130, easing = LinearOutSlowInEasing))
+        fall.animateTo(1f, tween(105, easing = Settle))
     }
     Text(text, style = body, color = ink, onTextLayout = { layout = it },
         modifier = Modifier.padding(vertical = 6.dp).drawWithCache {
@@ -732,7 +742,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
                 val progress = fall.value
                 if (tail == null || progress >= 1f) drawContent() else {
                     clipPath(tail, ClipOp.Difference) { this@onDrawWithContent.drawContent() }
-                    translate(top = -5.dp.toPx() * (1f - progress)) {
+                    translate(top = 2.5.dp.toPx() * (1f - progress)) {
                         clipPath(tail) { this@onDrawWithContent.drawContent() }
                     }
                 }

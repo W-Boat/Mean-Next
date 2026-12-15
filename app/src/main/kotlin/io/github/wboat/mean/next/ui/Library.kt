@@ -579,7 +579,7 @@ private class PreviewData(val version: PreviewBody, val current: PreviewBody?, v
         PreviewTab.entries.forEach { choice ->
             val active = choice == tab
             Box(Modifier.weight(1f).testTag(choice.tag)
-                .background(if (active) colors.secondaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
+                .segmentInk(active, colors.secondaryContainer)
                 .selectable(active, role = Role.Tab) { tab = choice }.heightIn(min = 48.dp).padding(vertical = 6.dp),
                 contentAlignment = Alignment.Center) {
                 Text(stringResource(choice.label), textAlign = TextAlign.Center, fontSize = 16.sp, lineHeight = 24.sp,
@@ -590,6 +590,7 @@ private class PreviewData(val version: PreviewBody, val current: PreviewBody?, v
     }
     HorizontalDivider(color = colors.outlineVariant)
     val review = data
+    val content = Modifier.fillMaxSize().arrive(tab, tab.ordinal)
     if (review == null) Text(stringResource(R.string.library_comparing), Modifier.padding(22.dp), color = colors.onSurfaceVariant)
     else key(tab) {
         val diff = review.diff.takeIf { tab == PreviewTab.DIFF }
@@ -597,7 +598,7 @@ private class PreviewData(val version: PreviewBody, val current: PreviewBody?, v
         val source = if (showingCurrent) requireNotNull(current) else draft
         val sections = if (showingCurrent) review.current?.sections.orEmpty() else review.version.sections
         val ink = colors.primary
-        LazyColumn(Modifier.fillMaxSize().testTag("history-ready"), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)) {
+        LazyColumn(content.testTag("history-ready"), contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp)) {
             item(key = "info", contentType = "info") {
                 if (!showingCurrent) VersionInfo(R.string.library_version, time, review.version.counts)
                 if ((showingCurrent || diff != null) && now != null && review.current != null) {

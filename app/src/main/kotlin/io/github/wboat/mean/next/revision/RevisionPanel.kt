@@ -13,7 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Switch
+import io.github.wboat.mean.next.ui.SwitchFace
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -132,7 +132,7 @@ internal typealias Prepare = (check: () -> Unit) -> List<TextChange>
     Row(Modifier.heightIn(min = 48.dp)
         .toggleable(active, enabled = enabled, role = Role.Switch, onValueChange = change)
         .padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-        Switch(active, null, enabled = enabled)
+        SwitchFace(active, enabled)
         Text(label, Modifier.padding(start = 4.dp), fontSize = 14.sp, lineHeight = 20.sp,
             color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
     }

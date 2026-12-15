@@ -15,7 +15,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.res.stringArrayResource
 import androidx.compose.ui.res.stringResource
@@ -32,6 +31,7 @@ import io.github.wboat.mean.next.ui.Mark
 import io.github.wboat.mean.next.ui.NextTheme
 import io.github.wboat.mean.next.ui.SectionTitle
 import io.github.wboat.mean.next.ui.ToggleRow
+import io.github.wboat.mean.next.ui.segmentInk
 
 @Composable
 internal fun PaperPreview(p: Preferences) {
@@ -269,7 +269,7 @@ internal fun <T> Options(
             val selected = value == choice
             val text = label(choice)
             Box(
-                Modifier.background(if (selected) colors.secondaryContainer else Color.Transparent, RoundedCornerShape(12.dp))
+                Modifier.segmentInk(selected, colors.secondaryContainer)
                     .selectable(selected, enabled, Role.RadioButton) { select(choice) }
                     .semantics { contentDescription = "$title $text" }
                     .sizeIn(minWidth = 48.dp, minHeight = 48.dp)

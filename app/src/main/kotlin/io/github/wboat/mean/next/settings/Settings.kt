@@ -28,6 +28,8 @@ import io.github.wboat.mean.next.ui.PageBar
 import io.github.wboat.mean.next.ui.SectionTitle
 import io.github.wboat.mean.next.ui.ToggleRow
 import io.github.wboat.mean.next.ui.pageMotion
+import io.github.wboat.mean.next.ui.MotionFeedback
+import io.github.wboat.mean.next.ui.LocalMotion
 
 private enum class Page(val title: Int) {
     HOME(R.string.pref_home), CONNECTION(R.string.pref_connection), PAPER(R.string.pref_paper),
@@ -94,8 +96,7 @@ internal fun Settings(
     }
     BackHandler(onBack = back)
     val canSave = editing && form.changed && connection.valid && form.styleValid
-    // Neither secret input nor local memories and writing preferences belong in the activity state.
-    CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+    SettingsFeedback(draft.motion) {
         Column(Modifier.fillMaxSize().pageMotion(current, nav.depth)) {
             PageBar(
                 title = stringResource(current.page.title), onBack = back,
@@ -181,6 +182,13 @@ internal fun Settings(
                 }
             }
         }
+    }
+}
+
+@Composable private fun SettingsFeedback(enabled: Boolean, content: @Composable () -> Unit) {
+    // Neither secret input nor local memories and writing preferences belong in the activity state.
+    CompositionLocalProvider(LocalSaveableStateRegistry provides null) {
+        MotionFeedback(LocalMotion.current && enabled, content)
     }
 }
 

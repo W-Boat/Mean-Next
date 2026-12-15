@@ -58,6 +58,7 @@ private class PaperHost {
     val keyboard = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
     val ime = WindowInsets.isImeVisible
+    val imeInsets = WindowInsets.ime
     val target = WindowInsets.imeAnimationTarget
     val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val keyboardHeight by remember(target, bars, density) { derivedStateOf {
@@ -134,7 +135,7 @@ private class PaperHost {
     if (desk == "read") {
         val source = remember(m) { m.snapshot() }
         val first = remember(m) { s.viewport.first }
-        Column(Modifier.fillMaxSize().imePadding()) {
+        Column(Modifier.fillMaxSize().imePadding().arrive(desk, first = true)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconAction(Mark.BACK, stringResource(R.string.desk_edit)) { s.closeDesk() }
                 Text(stringResource(R.string.desk_read), Modifier.weight(1f), fontSize = 16.sp)
@@ -180,17 +181,18 @@ private class PaperHost {
         val wide = maxWidth >= 360.dp && density.fontScale <= 1.5f
         // Only the layout modifier follows intermediate IME frames. Pick the toolbar, card
         // and header sizes from the final viewport once, even if the IME reverses direction.
-        val room = (maxHeight - keyboardHeight).coerceAtLeast(0.dp)
+        val available = maxHeight
+        val room = (available - keyboardHeight).coerceAtLeast(0.dp)
         val tight = room < 310.dp
         val top = if (windowHeight < 520.dp || tight) 8.dp else (windowHeight * .038f).coerceIn(24.dp, 36.dp)
         LaunchedEffect(s.toolsOpen, desk, tight) {
             if (ime && tight && (s.toolsOpen || desk in listOf("more", "paste", "outline", "format"))) setKeyboardVisible(false)
         }
         Column(Modifier.fillMaxSize().imePadding()) {
-            val duration = if (reducedMotion) 0 else 200
+            val duration = if (reducedMotion || tight || ime) 0 else 165
             AnimatedVisibility(headerVisible && !(tight && (inline || ime || s.toolsOpen || desk.isNotEmpty())),
-                enter = expandVertically(tween(duration), expandFrom = Alignment.Top) + fadeIn(tween(duration)),
-                exit = shrinkVertically(tween(duration), shrinkTowards = Alignment.Top) + fadeOut(tween(duration))) {
+                enter = expandVertically(tween(duration, easing = Settle), expandFrom = Alignment.Top) + fadeIn(tween(duration)),
+                exit = shrinkVertically(tween(duration, easing = Settle), shrinkTowards = Alignment.Top) + fadeOut(tween(duration / 2))) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 7.dp)
                     .keyboardGesture(::setKeyboardVisible), verticalAlignment = Alignment.CenterVertically) {
                     IconCommand(Mark.BOOK, stringResource(R.string.desk_library), enabled = !s.blocked) { setKeyboardVisible(false); s.library() }
@@ -321,7 +323,7 @@ private class PaperHost {
                             view.literalHash = p.literalHash || unavailable
                             view.cardAtTop = docked && q?.cardStep == 4
                             view.appearance(colors.onSurface.toArgb(), colors.surface.toArgb(), colors.primary.toArgb(),
-                                p.size, p.spacing, p.breathe, p.motion, p.serif, with(density) { p.size.sp.toPx() })
+                                p.size, p.spacing, p.breathe, !reducedMotion, p.serif, with(density) { p.size.sp.toPx() })
                             view.configureInput(p, s.markdown)
                             view.decorate(p, p.focus, s.hasSelection || inline || desk.isNotEmpty() || s.toolsOpen)
                             view.paragraphGap(if (p.rules == 0) p.gap else 0)
@@ -354,9 +356,12 @@ private class PaperHost {
                         } else Inline(s, q, { adopt(q) }, { commit { s.keep(q, true) } },
                             { commit { s.keep(q, false) } }, line, onSaveTurn = { adopt(q, it) })
                     } else if (desk.isEmpty() && !s.typing && !s.privatePaper && q == null && (s.presence || s.quietAck || p.mode == 2 && !ime)) {
-                        val after = with(density) { host.bottom.toDp() } + head
-                        if (after >= 0.dp && after + 48.dp <= with(density) { actualHeight.toDp() } && m.end == m.length && !s.hasSelection) {
-                            Row(Modifier.offset(y = after).sizeIn(minWidth = 48.dp, minHeight = 48.dp)
+                        val inView by remember(density, top) { derivedStateOf {
+                            val y = host.bottom + with(density) { head.toPx() }
+                            y >= 0 && y + with(density) { 48.dp.toPx() } <= actualHeight
+                        } }
+                        if (inView && m.end == m.length && !s.hasSelection) {
+                            Row(Modifier.offset { IntOffset(0, (head.toPx() + host.bottom).roundToInt()) }.sizeIn(minWidth = 48.dp, minHeight = 48.dp)
                                 .semantics { contentDescription = "${p.person}，查看陪伴方式" }
                                 .combinedClickable(role = Role.Button, onClick = ::partner, onLongClickLabel = "切换安静陪伴",
                                     onLongClick = s::toggleQuiet), verticalAlignment = Alignment.CenterVertically) {
@@ -367,20 +372,32 @@ private class PaperHost {
                     }
                 }
             }
-            if (docked && q != null) key(q) {
-                AnswerCard(s, q, (room - if (tight) 48.dp else 110.dp).coerceAtLeast(48.dp), { adopt(q) }) { modifier ->
-                    Inline(s, q, { adopt(q) }, { commit { s.keep(q, true) } },
-                        { commit { s.keep(q, false) } }, modifier, onSaveTurn = { adopt(q, it) })
-                }
-            } else if (desk.isNotEmpty() && !inline) DeskPanel(s, m,
-                Modifier.heightIn(max = (room - if (tight) 52.dp else 142.dp).coerceIn(72.dp, 400.dp)),
-                { setKeyboardVisible(false) }, { md, selection -> writeFile(md, selection) })
-            else if (!inline) WritingTools(s, ::current, ime, s.toolsOpen, { s.toolsOpen = !s.toolsOpen }, ::applyPatch,
-                { rewrite -> if (q != null && !q.stale && !rewrite) s.reopen() else ask(rewrite) }, ::setKeyboardVisible,
-                (room - if (tight) 44.dp else 138.dp).coerceIn(52.dp, 356.dp), Modifier
-                    .keyboardGesture(::setKeyboardVisible, firstRowOnly = true)) { modifier ->
-                        DeskStatus(s, m, modifier)
+            // IME visibility, individual stream chunks and follow-ups never replay the panel entrance.
+            val panel = when {
+                docked -> "answer"
+                inline -> "inline"
+                desk.isNotEmpty() -> desk
+                s.toolsOpen -> "tools"
+                else -> "bar"
+            }
+            Box(Modifier.fillMaxWidth().clipToBounds().arrive(panel, vertical = true)) {
+                if (docked && q != null) key(q) {
+                    AnswerCard(s, q, cardSpace(room), {
+                        cardSpace(available - (imeInsets.getBottom(this) - bars.getBottom(this)).coerceAtLeast(0).toDp())
+                    }, { adopt(q) }) { modifier ->
+                        Inline(s, q, { adopt(q) }, { commit { s.keep(q, true) } },
+                            { commit { s.keep(q, false) } }, modifier, onSaveTurn = { adopt(q, it) })
                     }
+                } else if (desk.isNotEmpty() && !inline) DeskPanel(s, m,
+                    Modifier.heightIn(max = (room - if (tight) 52.dp else 142.dp).coerceIn(72.dp, 400.dp)),
+                    { setKeyboardVisible(false) }, { md, selection -> writeFile(md, selection) })
+                else if (!inline) WritingTools(s, ::current, ime, s.toolsOpen, { s.toolsOpen = !s.toolsOpen }, ::applyPatch,
+                    { rewrite -> if (q != null && !q.stale && !rewrite) s.reopen() else ask(rewrite) }, ::setKeyboardVisible,
+                    (room - if (tight) 44.dp else 138.dp).coerceIn(52.dp, 356.dp), Modifier
+                        .keyboardGesture(::setKeyboardVisible, firstRowOnly = true)) { modifier ->
+                            DeskStatus(s, m, modifier)
+                        }
+            }
         }
     }
 }

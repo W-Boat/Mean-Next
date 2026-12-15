@@ -255,7 +255,7 @@ internal class DeskHost(private val current: () -> PaperEdit?, private val deliv
                                     .toggleable(s.privatePaper, role = Role.Switch, onValueChange = s::setPrivate)
                                     .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(stringResource(R.string.desk_private), Modifier.weight(1f), fontSize = 15.sp, lineHeight = 21.sp)
-                                    Switch(s.privatePaper, null)
+                                    SwitchFace(s.privatePaper)
                                 }
                             },
                         )

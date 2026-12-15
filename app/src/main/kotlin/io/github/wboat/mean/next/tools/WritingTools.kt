@@ -189,7 +189,7 @@ private fun LazyListState.numbered(): List<Any> {
                 }
                 if (show && pins.second.isNotEmpty()) Strip(second, pins.second, buttons, if (alt) numbers else emptyList(), Modifier.fillMaxWidth())
                 if (expanded) Box(Modifier.fillMaxWidth().heightIn(max = if (ime) 244.dp else 312.dp)
-                    .padding(horizontal = 8.dp).testTag("tool-panel")) {
+                    .padding(horizontal = 8.dp).testTag("tool-panel").arrive(draft, if (draft) 1 else 0)) {
                     if (draft) TemplateEditor(original, tools, { draft = false }) { item ->
                         val base = if (count == 2 && tools.split == null) tools.copy(split = tools.boundary) else tools
                         if (save(base.update(original, item))) draft = false

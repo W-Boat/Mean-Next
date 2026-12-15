@@ -113,9 +113,9 @@ internal class SelectionMenu(private val host: PaperEdit) {
         val points = targets ?: return
         val now = SystemClock.uptimeMillis()
         val animate = motion && ValueAnimator.areAnimatorsEnabled()
-        val progress = if (animate) min(1f, (now - started) / 210f) else 1f
-        val ease = 1f - (1f - progress) * (1f - progress)
-        val step = if (animate) ((now - frame) / 100f).coerceIn(0f, 1f) else 1f
+        val progress = if (animate) min(1f, (now - started) / 175f) else 1f
+        val ease = 1f - (1f - progress) * (1f - progress) * (1f - progress)
+        val step = if (animate) ((now - frame) / 80f).coerceIn(0f, 1f) else 1f
         frame = now
         var moving = progress < 1f
         val saved = canvas.save()
@@ -131,8 +131,10 @@ internal class SelectionMenu(private val host: PaperEdit) {
             val scale = .96f + .04f * ease + .04f * item.emphasis
             val w = 32 * dp * scale
             val h = 19 * dp * scale
-            val cx = item.x
-            val cy = item.y
+            // Unfold near the finger without moving hit targets, even against the edge of the screen.
+            val reach = 6f * dp * (1f - ease)
+            val cx = item.x + (points.x - item.x).coerceIn(-60 * dp, 60 * dp) * reach / (60 * dp)
+            val cy = item.y + (points.y - item.y).coerceIn(-60 * dp, 60 * dp) * reach / (60 * dp)
             brush.color = ColorUtils.blendARGB(resting, accent, item.emphasis)
             brush.alpha = (255 * ease).roundToInt()
             canvas.drawRoundRect(cx - w, cy - h, cx + w, cy + h, h, h, brush)

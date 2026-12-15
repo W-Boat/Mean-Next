@@ -21,6 +21,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.runtime.Recomposer
@@ -156,7 +158,7 @@ class StudioTest {
         return null
     }
 
-    private inner class Scene(val app: Studio, val host: ComposeView, val settle: () -> Unit) {
+    private inner class Scene(val app: Studio, val host: ComposeView, val settle: () -> Unit, val frames: (Int) -> Unit) {
         val native get() = requireNotNull(find(host, PaperEdit::class.java))
 
         fun visible(view: View) {
@@ -259,6 +261,10 @@ class StudioTest {
 
         fun draw(name: String, checkImage: (Bitmap) -> Unit = {}) {
             settle()
+            capture(name, checkImage)
+        }
+
+        fun capture(name: String, checkImage: (Bitmap) -> Unit = {}) {
             assertTrue("No drawing surface for $name", host.width > 0 && host.height > 0)
             val image = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
             try {
@@ -282,8 +288,8 @@ class StudioTest {
         val owner = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + frames + errors)
         val composer = Recomposer(owner.coroutineContext)
         val host = ComposeView(activity.get())
-        fun settle() {
-            repeat(18) {
+        fun advanceFrames(count: Int) {
+            repeat(count) {
                 Snapshot.sendApplyNotifications()
                 elapse(16)
                 frames.sendFrame(SystemClock.uptimeMillis() * 1_000_000L)
@@ -292,6 +298,7 @@ class StudioTest {
                 (host.getChildAt(0) as ViewRootForTest).measureAndLayoutForTest()
             }
         }
+        fun settle() = advanceFrames(18)
         try {
             await { !app.blocked }
             assertFalse(app.prefs.connected)
@@ -305,7 +312,7 @@ class StudioTest {
             }
             activity.get().setContentView(host)
             settle()
-            Scene(app, host, ::settle).scene()
+            Scene(app, host, ::settle, ::advanceFrames).scene()
             failure?.let { throw it }
             app.background()
             await { app.saving != SaveState.WRITING && !app.blocked }
@@ -489,6 +496,59 @@ class StudioTest {
             app.closeDesk(); settle()
             native.setSelection(0, dialogue.length); native.requestRewrite()
             instruction(); draw("53-large-instruction")
+        }
+    }
+
+    @Test fun cardStopsFollowTheFingerEvenWithAnInterruptedOrVeryShortViewport() {
+        val stops = listOf(48f, 72f, 188f, 310f, 510f)
+        assertEquals(3, cardStop(stops, 3, 310f, 19f, 20f))
+        assertEquals(2, cardStop(stops, 3, 310f, 25f, 20f))
+        assertEquals(3, cardStop(stops, 4, 340f, 28f, 20f))
+        assertEquals(4, cardStop(stops, 3, 310f, -200f, 20f))
+        assertEquals(1, cardStop(listOf(48f, 72f, 188f, 188f, 188f), 4, 188f, 26f, 20f))
+        val spaces = (0..850).map { cardSpace(it.dp).value }
+        assertEquals(48f, spaces.first(), .001f)
+        assertTrue(spaces.zipWithNext().all { (a, b) -> b - a in 0f..1f })
+    }
+
+    @Test fun cardReversesMidFlightAndDisablingMotionSettlesWithoutReplacingTheEditor() {
+        val moving = mutableStateOf(true)
+        render(handwritten(passage), content = { s ->
+            MotionFeedback(moving.value) { Writing(s, requireNotNull(s.book)) }
+        }) {
+            val paper = native
+            app.openCard()
+            val q = requireNotNull(app.question)
+            q.input = "如果把结尾停在一个动作上呢？"
+            q.answer = "她把行李箱往身边拉了拉。\n\n让那张车票再出现一次，和开头的折痕呼应。"
+            q.complete = true
+            fun height() = node("answer-card").boundsInRoot.height
+            draw("70-motion-start")
+            val initial = height()
+            q.cardStep = 4
+            frames(5)
+            val mid = height()
+            capture("71-motion-rising")
+            settle()
+            val full = height()
+            assertTrue("$initial < $mid < $full", initial < mid && mid < full)
+            q.cardStep = 2
+            frames(5)
+            val descending = height()
+            assertTrue(descending < full)
+            q.cardStep = 4
+            frames(5)
+            assertTrue(height() > descending)
+            moving.value = false
+            frames(3)
+            assertEquals(full, height(), 1f)
+            capture("72-motion-rest")
+            q.cardStep = 3
+            frames(3)
+            assertEquals(initial, height(), 1f)
+            assertSame(paper, native); assertSame(q, app.question)
+            assertEquals(passage, native.editableText.toString())
+            assertNull(q.worker)
         }
     }
 

@@ -171,6 +171,7 @@ internal class PaperDecoration(private val host: PaperEdit) {
     private var previous = 0f
     private var scroll: ValueAnimator? = null
     private var destination = -1
+    private var viewport = -1
     private var edge: ValueAnimator? = null
     private val pending = Runnable { follow(host.selectionEnd) }
 
@@ -194,9 +195,11 @@ internal class PaperDecoration(private val host: PaperEdit) {
         val target = scrollTarget(host.scrollY, height, lines.height - height, top, bottom, centered)
         if (scroll?.isRunning == true && target == destination) return true
         scroll?.cancel()
+        val resized = viewport != -1 && viewport != height
+        viewport = height
         if (target == host.scrollY) return true
         destination = target
-        if (!smooth || !ValueAnimator.areAnimatorsEnabled() || abs(target - host.scrollY) > height) {
+        if (resized || !smooth || !ValueAnimator.areAnimatorsEnabled() || abs(target - host.scrollY) > height) {
             host.scrollTo(host.scrollX, target)
         } else {
             scroll = ValueAnimator.ofInt(host.scrollY, target).apply {

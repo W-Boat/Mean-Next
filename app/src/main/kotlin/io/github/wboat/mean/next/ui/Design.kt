@@ -2,7 +2,6 @@ package io.github.wboat.mean.next.ui
 
 import android.animation.ValueAnimator
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.IndicationNodeFactory
@@ -16,7 +15,6 @@ import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +33,6 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.node.DrawModifierNode
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.TextStyle
@@ -55,7 +52,6 @@ import androidx.compose.ui.window.PopupPositionProvider
 import io.github.wboat.mean.next.R
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlin.math.abs
 
 private val light = lightColorScheme(
     primary = Color(0xff234eab), onPrimary = Color.White, background = Color.White,
@@ -93,7 +89,10 @@ internal val LocalMotion = compositionLocalOf { true }
         ValueAnimator.registerDurationScaleChangeListener(listener)
         onDispose { ValueAnimator.unregisterDurationScaleChangeListener(listener) }
     }
-    val motion = enabled && systemMotion
+    MotionFeedback(enabled && systemMotion, content)
+}
+
+@Composable internal fun MotionFeedback(motion: Boolean, content: @Composable () -> Unit) {
     CompositionLocalProvider(
         LocalMotion provides motion,
         LocalIndication provides PaperPress(motion, MaterialTheme.colorScheme.onSurface),
@@ -132,7 +131,7 @@ private class PressNode(
                 if (!motion) pressure.snapTo(target) else animation = launch {
                     // A quick tap in a scrolling row can dispatch both events in the same frame.
                     if (event is PressInteraction.Release && pressure.value < .5f) pressure.snapTo(.5f)
-                    pressure.animateTo(target, tween(if (down) 85 else 165, easing = LinearOutSlowInEasing))
+                    pressure.animateTo(target, tween(if (down) 72 else 145, easing = Settle))
                 }
             }
         }
@@ -154,30 +153,7 @@ private class PressNode(
     }
 }
 
-private class LastPage(var destination: Any, var depth: Int)
-
-/** Animate only the destination. Retaining an outgoing AndroidView would keep a second input connection alive. */
-@Composable internal fun Modifier.pageMotion(destination: Any, depth: Int): Modifier {
-    val motion = LocalMotion.current
-    val previous = remember { LastPage(destination, depth) }
-    val slide = remember(destination, depth, motion) {
-        Animatable(when {
-            !motion || previous.destination == destination -> 0f
-            previous.depth > depth -> -1f
-            else -> 1f
-        })
-    }
-    SideEffect { previous.destination = destination; previous.depth = depth }
-    LaunchedEffect(slide) {
-        if (slide.value != 0f) slide.animateTo(0f, tween(if (slide.value > 0f) 245 else 195, easing = LinearOutSlowInEasing))
-    }
-    if (!motion) return this
-    val direction = if (LocalLayoutDirection.current == LayoutDirection.Rtl) -1f else 1f
-    return graphicsLayer {
-        translationX = slide.value * minOf(size.width * .055f, 24.dp.toPx()) * direction
-        alpha = 1f - .38f * abs(slide.value)
-    }
-}
+@Composable internal fun Modifier.pageMotion(destination: Any, depth: Int) = arrive(destination, depth, page = true)
 
 internal enum class Mark(val title: Int, val mirror: Boolean = false) {
     BACK(R.string.glyph_back, true), BOOK(R.string.glyph_book), ADD(R.string.glyph_add), CLOSE(R.string.glyph_close),
@@ -247,22 +223,19 @@ private object LabelPosition : PopupPositionProvider {
 @Composable internal fun IconCommand(mark: Mark, label: String, modifier: Modifier = Modifier, enabled: Boolean = true,
                                      primary: Boolean = false, danger: Boolean = false, selected: Boolean? = null,
                                      onClick: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val focused by source.collectIsFocusedAsState()
     var hint by remember(mark, label) { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
     Box(modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).semantics {
         contentDescription = label
         if (selected != null) this.selected = selected
-    }.combinedClickable(interactionSource = source, indication = null, enabled = enabled, role = Role.Button,
+    }.combinedClickable(enabled = enabled, role = Role.Button,
         onLongClickLabel = "显示操作名称", onLongClick = { hint = true }, onClick = onClick), contentAlignment = Alignment.Center) {
-        IconFace(mark, enabled, selected == true, focused, pressed,
+        IconFace(mark, enabled, selected == true, focused = false, pressed = false,
             tint = when { danger -> colors.error; primary -> colors.primary; else -> colors.onSurface })
         if (hint) {
             LaunchedEffect(Unit) { kotlinx.coroutines.delay(1800); hint = false }
             Popup(popupPositionProvider = LabelPosition, onDismissRequest = { hint = false }) {
-                Text(label, Modifier.widthIn(max = 260.dp).background(colors.onSurface, RoundedCornerShape(8.dp))
+                Text(label, Modifier.widthIn(max = 260.dp).arrive(label, vertical = true, first = true).background(colors.onSurface, RoundedCornerShape(8.dp))
                     .padding(horizontal = 12.dp, vertical = 7.dp), color = colors.surface, fontSize = 14.sp, lineHeight = 20.sp)
             }
         }
@@ -272,17 +245,12 @@ private object LabelPosition : PopupPositionProvider {
 @Composable internal fun IconFace(mark: Mark, enabled: Boolean, selected: Boolean, focused: Boolean, pressed: Boolean,
                                  modifier: Modifier = Modifier, sample: Boolean = false, tint: Color = MaterialTheme.colorScheme.onSurface) {
     val colors = MaterialTheme.colorScheme
-    val down = if (pressed && enabled) 1f else 0f
-    val pressure = if (LocalMotion.current && !sample) animateFloatAsState(down,
-        tween(if (pressed) 85 else 165, easing = LinearOutSlowInEasing), label = "icon") else null
+    val down = if (pressed && enabled && sample) 1f else 0f
     val shape = RoundedCornerShape(13.dp)
-    Box(modifier.size(48.dp).padding(3.dp).graphicsLayer {
-        val scale = 1f - .045f * (pressure?.value ?: if (sample) down else 0f)
-        scaleX = scale
-        scaleY = scale
-    }.background(if (selected) colors.secondaryContainer else Color.Transparent, shape)
+    val preview = if (down == 0f) Modifier else Modifier.graphicsLayer { scaleX = .965f; scaleY = .965f }
+    Box(modifier.size(48.dp).padding(3.dp).then(preview).background(if (selected) colors.secondaryContainer else Color.Transparent, shape)
         .then(if (focused && enabled) Modifier.border(2.dp, colors.primary, shape) else Modifier)
-        .drawBehind { drawRoundRect(colors.onSurface.copy(.1f * (pressure?.value ?: down)), cornerRadius = CornerRadius(13.dp.toPx())) },
+        .drawBehind { drawRoundRect(colors.onSurface.copy(.075f * down), cornerRadius = CornerRadius(13.dp.toPx())) },
         contentAlignment = Alignment.Center) {
         val ink = if (selected) colors.onSecondaryContainer else tint
         Glyph(mark, ink.copy(alpha = if (enabled) 1f else .36f), Modifier.size(21.dp))
@@ -315,20 +283,24 @@ private object LabelPosition : PopupPositionProvider {
     Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         RowText(title, detail)
-        val colors = MaterialTheme.colorScheme
-        val target = if (checked) 1f else 0f
-        val travel = if (LocalMotion.current) animateFloatAsState(target,
-            tween(170, easing = LinearOutSlowInEasing), label = "开关") else null
-        Spacer(Modifier.size(43.dp, 26.dp).drawBehind {
-            val fraction = travel?.value ?: target
-            val x = if (layoutDirection == LayoutDirection.Rtl) 1f - fraction else fraction
-            val half = size.height / 2f
-            drawRoundRect(lerp(colors.onSurface.copy(.23f), colors.primary, fraction), cornerRadius = CornerRadius(half))
-            drawCircle(lerp(Color.White, colors.onPrimary, fraction), radius = half - 3.dp.toPx(),
-                center = Offset(half + x * (size.width - size.height), half))
-        })
+        SwitchFace(checked, enabled)
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+}
+
+@Composable internal fun SwitchFace(checked: Boolean, enabled: Boolean = true) {
+    val colors = MaterialTheme.colorScheme
+    val target = if (checked) 1f else 0f
+    val travel = if (LocalMotion.current) animateFloatAsState(target, tween(165, easing = Settle), label = "开关") else null
+    Spacer(Modifier.size(43.dp, 26.dp).drawBehind {
+        val fraction = travel?.value ?: target
+        val x = if (layoutDirection == LayoutDirection.Rtl) 1f - fraction else fraction
+        val half = size.height / 2f
+        val alpha = if (enabled) 1f else .48f
+        drawRoundRect(lerp(colors.onSurface.copy(.23f), colors.primary, fraction), cornerRadius = CornerRadius(half), alpha = alpha)
+        drawCircle(lerp(Color.White, colors.onPrimary, fraction), radius = half - 3.dp.toPx(),
+            center = Offset(half + x * (size.width - size.height), half), alpha = alpha)
+    })
 }
 
 @Composable internal fun LineRow(title: String, detail: String = "", onClick: () -> Unit) {

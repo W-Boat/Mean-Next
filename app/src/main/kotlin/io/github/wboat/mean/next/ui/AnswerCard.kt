@@ -1,7 +1,8 @@
 package io.github.wboat.mean.next.ui
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -19,7 +20,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -29,11 +32,13 @@ import androidx.compose.ui.text.style.LineBreak
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.ai.AnswerSurface
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable internal fun Modifier.paperCard(collapsed: Boolean = false): Modifier {
     val colors = MaterialTheme.colorScheme
@@ -43,24 +48,61 @@ import kotlin.math.abs
         .background(colors.surfaceVariant).border(1.dp, colors.onSurfaceVariant.copy(.50f), shape)
 }
 
+internal fun cardSpace(available: Dp): Dp {
+    val reserve = 48.dp + (available - 248.dp).coerceIn(0.dp, 62.dp)
+    return (available - reserve).coerceAtLeast(48.dp)
+}
+
+private fun Density.stopHeight(step: Int, room: Dp): Float {
+    val height = when (step) {
+        0 -> 48.dp
+        1 -> 72.dp
+        2 -> (room * .39f).coerceAtLeast(188.dp)
+        3 -> (room * (if (fontScale > 1.3f) .67f else .61f)).coerceAtLeast(188.dp)
+        else -> room
+    }
+    return minOf(room, height).toPx()
+}
+
+internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Float, threshold: Float): Int {
+    if (abs(distance) < threshold) return step
+    val target = origin - distance
+    // Several stops can coincide in landscape. Prefer the closest distinct height in the drag direction.
+    val choices = stops.indices.filter { if (distance > 0) stops[it] < origin else stops[it] > origin }
+    return choices.minWithOrNull(compareBy<Int> { abs(stops[it] - target) }.thenBy { abs(it - step) }) ?: step
+}
+
 /** The handle owns resizing. Text selection, the checklist and body scroll keep their own gestures. */
-@Composable internal fun AnswerCard(s: Studio, q: Question, room: Dp, adopt: () -> Unit,
+@Composable internal fun AnswerCard(s: Studio, q: Question, room: Dp, liveRoom: Density.() -> Dp, adopt: () -> Unit,
                                    conversation: @Composable (Modifier) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = LocalMotion.current
     val density = LocalDensity.current
-    val middle = if (density.fontScale > 1.3f) .67f else .61f
-    val steps = listOf(48.dp, 72.dp, room * .39f, room * middle, room).mapIndexed { i, height ->
-        height.coerceIn(minOf(room, if (i >= 2) 188.dp else 48.dp), room)
-    }
+    val steps = remember(density, room) { List(5) { density.stopHeight(it, room) } }
     val step = q.cardStep
     var reviewing by remember(q) { mutableStateOf(false) }
     val active = !s.blocked && !q.preediting && s.question === q && !q.stale
     val scroll = remember(q) { ScrollState(q.cardScroll) }
     DisposableEffect(q) { onDispose { q.cardScroll = scroll.value } }
-    var drag by remember(room) { mutableFloatStateOf(0f) }
-    val targetHeight = (steps[step] - with(density) { drag.toDp() }).coerceIn(48.dp, room)
-    val height by animateDpAsState(targetHeight, tween(if (motion && drag == 0f) 190 else 0), label = "paper-edge")
+    // Rebase immediately when the viewport changes. Drag samples only invalidate measurement.
+    val position = remember(steps, motion) { Animatable(steps[step]) }
+    var direct by remember(position) { mutableFloatStateOf(Float.NaN) }
+    var release by remember(position) { mutableIntStateOf(0) }
+    var dragging by remember(position) { mutableStateOf(false) }
+    val height = remember(position, step) {
+        { if (!direct.isNaN()) direct else if (motion) position.value else steps[step] }
+    }
+    LaunchedEffect(position, step, dragging, release) {
+        if (dragging) return@LaunchedEffect
+        if (!direct.isNaN()) {
+            position.snapTo(direct)
+            direct = Float.NaN
+        }
+        if (motion && position.value != steps[step]) {
+            val far = abs(position.value - steps[step]) > with(density) { 150.dp.toPx() }
+            position.animateTo(steps[step], tween(if (far) 220 else 155, easing = Settle))
+        }
+    }
     val surface = q.surface
     val caption = when {
         q.style == "A2UI" || surface != null -> stringResource(R.string.inline_surface)
@@ -75,25 +117,42 @@ import kotlin.math.abs
     }
     BackHandler(step > 0 && active && !s.expanded) { snap(if (step > 1) 1 else 0) }
     BackHandler(reviewing && active) { reviewing = false }
-    val small = step < 2 || height < 128.dp
+    val small = step < 2 || room < 128.dp
     val line = colors.onSurfaceVariant.copy(alpha = .22f)
     val checks = surface?.items?.count { it.kind == "check" } ?: 0
     val done = surface?.items?.count { it.kind == "check" && it.checked } ?: 0
-    Column(Modifier.fillMaxWidth().height(height).testTag("answer-card")
+    Column(Modifier.fillMaxWidth().layout { child, bounds ->
+        // Follow the current IME frame in measure, without launching another spring or tween.
+        val correction = stopHeight(step, liveRoom()) - steps[step]
+        val px = (height() + correction).roundToInt().coerceIn(bounds.minHeight, bounds.maxHeight)
+        val card = child.measure(bounds.copy(minHeight = px, maxHeight = px))
+        layout(card.width, px) { card.placeRelative(0, 0) }
+    }.testTag("answer-card")
         .paperCard(step == 0)
         .semantics { paneTitle = caption }) {
         val label = if (small) "展开回答" else "收起回答"
-        Box(Modifier.fillMaxWidth().height(minOf(height, if (step == 1) 72.dp else 57.dp))
-            .pointerInput(room, step, active) {
-                if (active) detectVerticalDragGestures(onDragCancel = { drag = 0f }, onDragEnd = {
-                    val d = drag
-                    drag = 0f
-                    if (abs(d) >= 20.dp.toPx()) {
-                        val target = steps[step].toPx() - d
-                        val nearest = steps.indices.minBy { abs(steps[it].toPx() - target) }
-                        snap(if (d > 0) minOf(nearest, step - 1) else maxOf(nearest, step + 1))
+        Box(Modifier.fillMaxWidth().height(if (step == 1) 72.dp else 57.dp)
+            .pointerInput(position, step, active) {
+                if (!active) return@pointerInput
+                var start = 0f
+                var delta = 0f
+                fun finish() { dragging = false; release++ }
+                try {
+                    detectVerticalDragGestures(onDragStart = {
+                        s.pauseChat(q)
+                        start = height()
+                        direct = start
+                        delta = 0f
+                        dragging = true
+                    }, onDragCancel = { finish() }, onDragEnd = {
+                        snap(cardStop(steps, step, start, delta, 20.dp.toPx()))
+                        finish()
+                    }) { change, dy ->
+                        change.consume()
+                        delta += dy
+                        direct = (start - delta).coerceIn(steps.first(), steps.last())
                     }
-                }) { change, dy -> change.consume(); drag += dy }
+                } finally { if (dragging) finish() }
             }) {
             if (step == 0) Box(Modifier.fillMaxSize().testTag("card-edge").semantics { contentDescription = label }
                 .clickable(enabled = active, role = Role.Button) { snap(3) }, contentAlignment = Alignment.Center) {
@@ -125,12 +184,19 @@ import kotlin.math.abs
             }
             }
         }
+        if (small && motion && step < 2 && q.answer.isNotBlank()) {
+            // A clipped excerpt fills the receding sheet. No controls or input connection linger.
+            val visible by remember(position, height) { derivedStateOf { height() > with(density) { 85.dp.toPx() } } }
+            if (visible) Text(q.answer.take(320), Modifier.clearAndSetSemantics { }.padding(horizontal = 17.dp),
+                fontSize = 16.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant, maxLines = 8)
+        }
         if (!small) {
             if (!q.complete && !q.running || q.options.isNotEmpty()) {
                 conversation(Modifier.weight(1f).padding(horizontal = 16.dp))
             } else {
                 val reviewScroll = rememberScrollState()
-                Column(Modifier.fillMaxWidth().weight(1f).padding(bottom = 6.dp).verticalScroll(if (reviewing) reviewScroll else scroll)
+                Column(Modifier.fillMaxWidth().weight(1f).padding(bottom = 6.dp).arrive(reviewing, if (reviewing) 1 else 0)
+                    .verticalScroll(if (reviewing) reviewScroll else scroll)
                     .padding(horizontal = 17.dp)) {
                     if (reviewing) {
                         AnswerOptions(s, q, motion, active, initiallyOpen = true) {
@@ -199,7 +265,15 @@ import kotlin.math.abs
                 }, verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(19.dp).border(1.5.dp, if (item.checked) colors.primary else colors.onSurfaceVariant, CircleShape),
                     contentAlignment = Alignment.Center) {
-                    if (item.checked) Glyph(Mark.CHECK, colors.primary, Modifier.size(12.dp))
+                    val checked = if (item.checked) 1f else 0f
+                    val tick = if (LocalMotion.current) animateFloatAsState(checked,
+                        tween(if (item.checked) 165 else 100, easing = Settle), label = "check") else null
+                    Glyph(Mark.CHECK, colors.primary, Modifier.size(12.dp).graphicsLayer {
+                        val t = tick?.value ?: checked
+                        alpha = t
+                        scaleX = .55f + .45f * t
+                        scaleY = scaleX
+                    })
                 }
                 Text(item.text, Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp), fontSize = 16.sp, lineHeight = 24.sp,
                     color = if (item.checked) colors.onSurfaceVariant else colors.onSurface,

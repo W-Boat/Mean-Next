@@ -30,6 +30,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.font.FontWeight
 import io.github.wboat.mean.next.ui.IconCommand
 import io.github.wboat.mean.next.ui.Mark
+import io.github.wboat.mean.next.ui.segmentInk
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,15 +43,13 @@ private data class Drop(val second: Boolean, val index: Int)
     labels: List<Int>, current: Int, tagPrefix: String, choose: (Int) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(8.dp)
     Row(Modifier.selectableGroup().background(colors.surfaceVariant, RoundedCornerShape(9.dp)),
         verticalAlignment = Alignment.CenterVertically) {
         labels.forEachIndexed { value, title ->
             val chosen = value == current
             Box(Modifier.testTag("$tagPrefix-$value").sizeIn(minWidth = 52.dp, minHeight = 48.dp)
                 .selectable(selected = chosen, role = Role.RadioButton) { choose(value) }
-                .padding(4.dp).then(if (chosen) Modifier.background(colors.surface, shape)
-                    .border(.5.dp, colors.outlineVariant, shape) else Modifier), contentAlignment = Alignment.Center) {
+                .padding(4.dp).segmentInk(chosen, colors.surface, colors.outlineVariant), contentAlignment = Alignment.Center) {
                 Text(stringResource(title), Modifier.padding(horizontal = 8.dp, vertical = 5.dp), fontSize = 13.sp,
                     color = if (chosen) colors.onSurface else colors.onSurfaceVariant,
                     fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)

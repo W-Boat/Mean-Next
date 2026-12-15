@@ -10,7 +10,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
@@ -34,7 +33,7 @@ import androidx.compose.ui.unit.sp
 import io.github.wboat.mean.next.R
 
 @Composable internal fun PartnerPen(active: Boolean) {
-    val pulse = if (active && ValueAnimator.areAnimatorsEnabled()) {
+    val pulse = if (active && LocalMotion.current && ValueAnimator.areAnimatorsEnabled()) {
         rememberInfiniteTransition(label = "伙伴").animateFloat(.36f, 1f,
             infiniteRepeatable(tween(780, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "呼吸")
     } else null
@@ -175,14 +174,12 @@ private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.stri
 @OptIn(ExperimentalLayoutApi::class)
 @Composable private fun ChoiceStrip(values: Map<String, Int>, selected: String, select: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(9.dp)
     FlowRow(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(12.dp)).selectableGroup(),
         horizontalArrangement = Arrangement.SpaceEvenly) {
         for ((key, name) in values) {
             val chosen = selected == key
             Box(Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).selectable(chosen, role = Role.RadioButton) { select(key) }
-                .padding(4.dp).then(if (chosen) Modifier.background(colors.surface, shape)
-                    .border(.5.dp, colors.outlineVariant, shape) else Modifier), contentAlignment = Alignment.Center) {
+                .padding(4.dp).segmentInk(chosen, colors.surface, colors.outlineVariant), contentAlignment = Alignment.Center) {
                 Text(stringResource(name), Modifier.padding(horizontal = 7.dp, vertical = 6.dp), fontSize = 13.sp,
                     lineHeight = 19.sp, color = if (chosen) colors.onSurface else colors.onSurfaceVariant,
                     fontWeight = if (chosen) FontWeight.SemiBold else FontWeight.Normal)
