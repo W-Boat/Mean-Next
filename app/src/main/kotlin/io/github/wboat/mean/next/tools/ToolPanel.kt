@@ -52,13 +52,13 @@ internal enum class Shelf(val label: Int, val mark: Mark) {
     PINS(R.string.tool_pins, Mark.PIN),
 }
 
-internal class PanelState(val grids: Map<Shelf, LazyGridState>) {
+internal class PanelState {
+    private val grids = mutableMapOf<Shelf, LazyGridState>()
     var shelf by mutableStateOf(Shelf.EDIT)
+    fun grid(tab: Shelf) = grids.getOrPut(tab) { LazyGridState() }
 }
 
-@Composable internal fun rememberPanelState() = remember {
-    PanelState(Shelf.entries.associateWith { LazyGridState() })
-}
+@Composable internal fun rememberPanelState() = remember { PanelState() }
 
 internal fun Studio.enabled(key: ToolKey) = !blocked && when (key.command) {
     Command.UNDO -> canUndo
@@ -68,7 +68,7 @@ internal fun Studio.enabled(key: ToolKey) = !blocked && when (key.command) {
 }
 
 internal class ToolButtons(
-    val s: Studio, val host: ToolHost, val tools: Toolbox, val ime: Boolean, val extend: Boolean,
+    val s: Studio, val host: ToolHost, val tools: Toolbox, val keyboard: State<Boolean>, val extend: Boolean,
     val use: (ToolKey) -> Unit, val pin: (ToolKey) -> Unit,
 )
 
@@ -98,6 +98,7 @@ internal class ToolButtons(
     val joystick = item.command == Command.DRAG
     val fixed = item.command == Command.UNDO
     val pinned = fixed || item in tools.pins
+    val ime = item.command == Command.KEYBOARD && keyboard.value
     val label = item.titleText(ime)
     val title = if (item.template) stringResource(R.string.tool_insert, label) else label
     val tag = when {
@@ -202,7 +203,7 @@ private val common = listOf(Command.COPY, Command.PASTE, Command.REDO, Command.F
     val tools = buttons.tools
     val shelf = panel.shelf
     val colors = MaterialTheme.colorScheme
-    val grid = panel.grids.getValue(shelf)
+    val grid = panel.grid(shelf)
     val scale = LocalDensity.current.fontScale.coerceAtLeast(1f)
     val context = LocalContext.current
     val unit = when (shelf) { Shelf.SYMBOLS -> 49.dp * scale; Shelf.MARKDOWN -> 60.dp * scale; else -> 64.dp }

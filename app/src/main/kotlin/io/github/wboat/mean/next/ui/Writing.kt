@@ -49,10 +49,12 @@ private class PaperHost {
     var hideTools by mutableStateOf(false)
     var scroll = 0
     var active = false
+    var restingHeight = 0
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun Writing(s: Studio, m: Manuscript, keyboardProgress: State<Float>? = null) {
+@Composable internal fun Writing(s: Studio, m: Manuscript, keyboardProgress: State<Float>? = null,
+                                imeInsets: WindowInsets = WindowInsets.ime) {
     val host = remember(m) { PaperHost() }
     val colors = MaterialTheme.colorScheme
     val p = s.prefs
@@ -60,7 +62,6 @@ private class PaperHost {
     val density = LocalDensity.current
     val ime = WindowInsets.isImeVisible
     val reveal = keyboardProgress ?: keyboardReveal(ime)
-    val imeInsets = WindowInsets.ime
     val target = WindowInsets.imeAnimationTarget
     val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
     val keyboardHeight by remember(target, bars, density) { derivedStateOf {
@@ -191,7 +192,7 @@ private class PaperHost {
         LaunchedEffect(s.toolsOpen, desk, tight) {
             if (ime && tight && (s.toolsOpen || desk in listOf("more", "paste", "outline", "format"))) setKeyboardVisible(false)
         }
-        Column(Modifier.fillMaxSize().imePadding()) {
+        Column(Modifier.fillMaxSize().windowInsetsPadding(imeInsets)) {
             val duration = if (reducedMotion || tight || ime) 0 else 165
             AnimatedVisibility(headerVisible && !(tight && (inline || ime || s.toolsOpen || desk.isNotEmpty())),
                 enter = expandVertically(tween(duration, easing = Settle), expandFrom = Alignment.Top) + fadeIn(tween(duration)),
@@ -237,7 +238,7 @@ private class PaperHost {
                 Box(Modifier.fillMaxSize().padding(horizontal = horizontal).clipToBounds()
                     .onSizeChanged { actualHeight = it.height }) {
                     AndroidView(factory = { ctx ->
-                        PaperEdit(ctx).apply {
+                        PaperEdit(ctx, s.pageFont.takeIf { p.serif }).apply {
                             host.view = this
                             applyInput = { at, until, value, a, b ->
                                 if (current() !== this || s.deskBusy) false else {
@@ -315,10 +316,15 @@ private class PaperHost {
                             // When the whole draft fits, clip the changing viewport over one measured
                             // EditText. Long or scrolled drafts keep native caret and selection tracking.
                             val view = host.view
-                            val moving = !inline && desk.isEmpty() && !s.toolsOpen && reveal.value > 0f && reveal.value < 1f
+                            val fraction = reveal.value
+                            val plain = !inline && desk.isEmpty() && !s.toolsOpen
+                            if (plain && fraction == 0f) host.restingHeight = bounds.maxHeight
+                            val moving = plain && fraction > 0f && fraction < 1f
                             val fits = moving && view != null && view.scrollY == 0 && !view.hasSelection() &&
                                 (view.layout?.height ?: Int.MAX_VALUE) <= bounds.maxHeight - view.totalPaddingTop - view.totalPaddingBottom
-                            val height = if (fits) maxOf(bounds.maxHeight, available.roundToPx()) else bounds.maxHeight
+                            // Reuse the actual measured paper, excluding the header, strip and margins.
+                            val height = if (fits) maxOf(bounds.maxHeight, host.restingHeight.coerceAtMost(available.roundToPx()))
+                                else bounds.maxHeight
                             val paper = child.measure(bounds.copy(minHeight = height, maxHeight = height))
                             layout(paper.width, bounds.maxHeight) { paper.placeRelative(0, 0) }
                         }.testTag("paper")

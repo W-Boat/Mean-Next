@@ -71,6 +71,7 @@ jobs:
             73-tools-hidden 74-tools-moving 75-tools-open 76-html-entry 77-choice 78-slider 79-html-play
             80-markdown-folded 81-markdown-source 82-markdown-complete
             83-card-building 84-card-preview 85-card-thread 86-card-reopened
+            87-restored 88-first-preedit 89-first-commit
           )
           printf 'scene\tcreated_utc\tcommit\trun\tattempt\tsha256\n' > provenance.tsv
           for name in "${scenes[@]}"; do
@@ -99,6 +100,7 @@ jobs:
             '80-markdown-folded 81-markdown-source' '81-markdown-source 82-markdown-complete'
             '83-card-building 84-card-preview' '84-card-preview 77-choice'
             '85-card-thread 86-card-reopened'
+            '87-restored 88-first-preedit' '88-first-preedit 89-first-commit'
           )
           for pair in "${transitions[@]}"; do
             read -r before after <<< "$pair"

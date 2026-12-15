@@ -44,7 +44,7 @@ import kotlin.math.roundToInt
 
 /** The Editable belongs to the IME. Only load a new document or patch an external edit. */
 @SuppressLint("AppCompatCustomView")
-class PaperEdit(context: Context) : EditText(context) {
+class PaperEdit @JvmOverloads constructor(context: Context, preparedFont: Typeface? = null) : EditText(context) {
     var changed: (Int, Int, String) -> Unit = { _, _, _ -> }
     var selected: (Int, Int) -> Unit = { _, _ -> }
     var compositionChanged: (Boolean) -> Unit = {}
@@ -124,7 +124,7 @@ class PaperEdit(context: Context) : EditText(context) {
     private var downY = 0f
     private var dragging = false
     private var scrollReported = false
-    private val pageFont = resources.getFont(R.font.mean_page)
+    private val pageFont by lazy(LazyThreadSafetyMode.NONE) { preparedFont ?: resources.getFont(R.font.mean_page) }
     // TextView calls virtual methods before this class's fields are initialized.
     private var listening = false
     private var reportedComposition = false
@@ -169,7 +169,7 @@ class PaperEdit(context: Context) : EditText(context) {
         imeOptions = EditorInfo.IME_ACTION_NONE or EditorInfo.IME_FLAG_NO_EXTRACT_UI or
             EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         setHorizontallyScrolling(false)
-        typeface = pageFont
+        if (preparedFont != null) typeface = preparedFont
         // Keep the system insertion controller and drag handles enabled.
         textCursorDrawable = GradientDrawable().apply {
             setColor(Color.TRANSPARENT)

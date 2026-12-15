@@ -1,11 +1,14 @@
 package io.github.wboat.mean.next.ui
 
 import android.app.Application
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.SystemClock
 import androidx.compose.runtime.*
+import androidx.core.os.trace
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.ai.WriterClient
 import io.github.wboat.mean.next.ai.WriterFailure
 import io.github.wboat.mean.next.ai.validEndpoint
@@ -127,8 +130,27 @@ internal fun interface ReplySource {
     fun stream(selected: String, instruction: String, parent: String, notes: String): kotlinx.coroutines.flow.Flow<String>
 }
 
-internal class Studio @JvmOverloads constructor(app: Application, private val notebook: Notebook = Notebook(app),
+// The serial worker is the sole owner until await hands the prepared buffer to the editor.
+private class PreparedPaper(val draft: Draft?, prefs: Preferences) {
+    val manuscript = trace("Mean.preparePaper") {
+        if (draft == null) Manuscript(UUID.randomUUID().toString(), "", 0, 0)
+        else Manuscript(draft.id, draft.text, draft.start, draft.end, draft.ink).also {
+            if (prefs.count) it.counts(prefs.punctuation, prefs.englishWords)
+        }
+    }
+}
+
+private class Restored(
+    val options: Result<Preferences>, val recent: Result<String?>, val draft: Result<Draft?>,
+    val ids: Result<Set<String>>, val learned: Result<CompanionMind>, val paper: PreparedPaper, val font: Typeface?,
+)
+
+internal class Studio @JvmOverloads constructor(app: Application, archive: Notebook? = null,
     private val replies: ReplySource? = null) : AndroidViewModel(app) {
+    // Context.noBackupFilesDir can create directories. Resolve it on first queued access.
+    private val notebook by lazy { archive ?: Notebook(app) }
+    var pageFont: Typeface? = null
+        private set
     private val client by lazy { WriterClient() }
     var route by mutableStateOf(Route.PAPER)
         private set
@@ -271,32 +293,34 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     }
 
     fun restore() = work("无法读取本机文稿或设置。原文件已保留，请重试。") {
-        val (options, recent, draft) = Writes.submit {
+        val restored = Writes.submit {
             val settings = runCatching { notebook.preferences() }
             val latest = runCatching { notebook.lastId() }
             val attempt = runCatching { latest.getOrNull()?.let(notebook::load) }
-            Triple(settings, latest, attempt)
+            val p = settings.getOrNull() ?: Preferences(offline = true)
+            val font = if (p.serif) getApplication<Application>().resources.getFont(R.font.mean_page) else null
+            Restored(settings, latest, attempt, runCatching { notebook.privatePapers() },
+                runCatching { CompanionMind(notebook.loadMind()) }, PreparedPaper(attempt.getOrNull(), p), font)
         }.await()
-        prefs = options.getOrNull() ?: Preferences(offline = true)
-        rememberLast = recent.isSuccess
-        val (ids, learned) = Writes.submit {
-            runCatching { notebook.privatePapers() } to runCatching { CompanionMind(notebook.loadMind()) }
-        }.await()
-        privacyUnknown = ids.isFailure
-        privateIds = ids.getOrNull().orEmpty()
-        mindUnknown = learned.isFailure
-        mind = learned.getOrNull() ?: CompanionMind()
-        install(draft.getOrNull())
+        prefs = restored.options.getOrNull() ?: Preferences(offline = true)
+        rememberLast = restored.recent.isSuccess
+        privacyUnknown = restored.ids.isFailure
+        privateIds = restored.ids.getOrNull().orEmpty()
+        mindUnknown = restored.learned.isFailure
+        mind = restored.learned.getOrNull() ?: CompanionMind()
+        pageFont = restored.font
+        install(restored.paper)
         message = listOfNotNull(
-            if (options.isFailure) "设置不可读，已进入离线模式。" else null,
-            if (recent.isFailure) "最近记录不可读，本次无法自动续写。" else null,
-            if (draft.isFailure) "上次的文稿打不开，原文件已保留。可从文稿列表打开其他稿件。" else null,
+            if (restored.options.isFailure) "设置不可读，已进入离线模式。" else null,
+            if (restored.recent.isFailure) "最近记录不可读，本次无法自动续写。" else null,
+            if (restored.draft.isFailure) "上次的文稿打不开，原文件已保留。可从文稿列表打开其他稿件。" else null,
             if (privacyUnknown) "本篇隐私记录不可读，已暂停所有自动陪伴。" else null,
             if (mindUnknown) "记忆不可读，已暂停学习和偏好引用。" else null,
         ).joinToString("")
     }
 
-    private fun install(draft: Draft?) {
+    private fun install(paper: PreparedPaper) {
+        val draft = paper.draft
         closeDesk()
         revisionCache = RevisionCache()
         deskRevision = 0L
@@ -325,8 +349,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         viewport = (draft?.first ?: 0) to (draft?.offset ?: 0)
         savedViewport = viewport
         pendingProtection = null
-        book = if (draft == null) Manuscript(UUID.randomUUID().toString(), "", 0, 0)
-            else Manuscript(draft.id, draft.text, draft.start, draft.end, draft.ink)
+        book = paper.manuscript
         marks = book!!.ink
         toolsOpen = false
         composing = false
@@ -683,13 +706,15 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             val copy = prior.copy(id = UUID.randomUUID().toString(), updated = System.currentTimeMillis())
             val ids = privateIds + copy.id
             if (privacyUnknown) error("privacy unavailable")
-            Writes.submit {
+            val options = prefs
+            val paper = Writes.submit {
                 notebook.setPrivatePapers(ids)
                 notebook.save(copy)
                 if (rememberLast) notebook.setLastId(copy.id)
+                PreparedPaper(copy, options)
             }.await()
             privateIds = ids
-            install(copy)
+            install(paper)
             message = "已恢复为私密副本，原稿保持不变。"
         }
     }
@@ -708,10 +733,11 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         if (route != Route.LIBRARY) return
         if (id == book?.id) { back(); return }
         work("打开失败，当前文稿已保留。") {
-            val draft = id?.let { key -> Writes.submit {
-                notebook.load(key).also { if (rememberLast) notebook.setLastId(key) }
-            }.await() }
-            install(draft)
+            val options = prefs
+            val paper = if (id == null) PreparedPaper(null, options) else Writes.submit {
+                PreparedPaper(notebook.load(id), options).also { if (rememberLast) notebook.setLastId(id) }
+            }.await()
+            install(paper)
         }
     }
 

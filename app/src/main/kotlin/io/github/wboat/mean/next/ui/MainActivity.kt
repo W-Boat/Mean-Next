@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
@@ -19,22 +20,26 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import io.github.wboat.mean.next.settings.Settings
+import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
     private val studio by lazy { ViewModelProvider(this)[Studio::class.java] }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val session = studio // Start restoration while the window and composition are being set up.
         enableEdgeToEdge()
         setContent {
-            val dark = studio.prefs.dark
-            SideEffect {
+            ReportDrawnWhen { session.book != null || !session.blocked }
+            val dark = session.prefs.dark
+            DisposableEffect(dark) {
                 WindowCompat.getInsetsController(window, window.decorView).apply {
                     isAppearanceLightStatusBars = !dark
                     isAppearanceLightNavigationBars = !dark
                 }
+                onDispose { }
             }
-            NextTheme(dark, studio.prefs.warm) { App(studio) }
+            NextTheme(dark, session.prefs.warm) { App(session) }
         }
     }
 
@@ -112,9 +117,13 @@ class MainActivity : ComponentActivity() {
                 }
                 val m = s.book
                 if (m == null) {
+                    // Never postpone the editor. Only mount the loading indicator for slow storage.
+                    var slow by remember(s.blocked) { mutableStateOf(false) }
+                    if (s.blocked) LaunchedEffect(Unit) { delay(250); slow = true }
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         when {
                             !s.blocked -> IconCommand(Mark.RETRY, "重新读取文稿", primary = true, onClick = s::restore)
+                            !slow -> Unit
                             LocalMotion.current -> CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 2.dp)
                             else -> Text("正在读取文稿", color = colors.onSurfaceVariant)
                         }

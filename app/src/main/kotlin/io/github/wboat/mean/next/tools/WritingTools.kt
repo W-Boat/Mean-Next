@@ -109,10 +109,15 @@ private fun LazyListState.numbered(): List<Any> {
         val first = rememberLazyListState()
         val second = rememberLazyListState()
         val panel = rememberPanelState()
+        // Defer subcomposing the hidden keys until the paper has had its first frame.
+        // An already visible keyboard or hardware shortcut always takes priority.
+        var prepared by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { withFrameNanos { }; prepared = true }
         Box(modifier.fillMaxWidth().heightIn(max = maxHeight).background(MaterialTheme.colorScheme.surface)) {
             val rows = visibleRows(count, landscape, maxHeight >= if (expanded) 196.dp else 98.dp)
             val tight = maxHeight < 150.dp
             val show = rows > 0 && (ime || alt) && !draft
+            val mountStrip = !draft && rows > 0 && (prepared || show)
             val progress = if (alt || expanded || draft || rows == 0) rememberUpdatedState(if (show) 1f else 0f) else reveal
             val needStatus by remember(progress) { derivedStateOf { progress.value < 1f } }
             val suggestions = s.suggestions
@@ -149,7 +154,12 @@ private fun LazyListState.numbered(): List<Any> {
                 }
             }
             val numbers by remember(last) { derivedStateOf { last.numbered() } }
-            val buttons = ToolButtons(s, host, tools, ime, extend, ::use, ::pin)
+            val keyboard = rememberUpdatedState(ime)
+            val useNow by rememberUpdatedState<(ToolKey) -> Unit>(::use)
+            val pinNow by rememberUpdatedState<(ToolKey) -> Unit>(::pin)
+            val buttons = remember(s, host, tools, extend) {
+                ToolButtons(s, host, tools, keyboard, extend, { useNow(it) }, { pinNow(it) })
+            }
             val colors = MaterialTheme.colorScheme
             val frame = if (expanded) Modifier.paperCard().padding(top = 6.dp, bottom = 5.dp) else Modifier
             Column(Modifier.fillMaxWidth().then(frame)) {
@@ -158,7 +168,7 @@ private fun LazyListState.numbered(): List<Any> {
                     if (host.filling && !draft) IconCommand(Mark.ARROW, stringResource(R.string.tool_next), Modifier.testTag("template-next"), primary = true) { host.next() }
                     Box(Modifier.weight(1f).height(48.dp)) {
                         if (needStatus) status(Modifier.fillMaxSize().keyboardPart(progress, incoming = false))
-                        if (!draft && rows > 0) Row(Modifier.fillMaxSize().keyboardPart(progress), verticalAlignment = Alignment.CenterVertically) {
+                        if (mountStrip) Row(Modifier.fillMaxSize().keyboardPart(progress), verticalAlignment = Alignment.CenterVertically) {
                             buttons.Key(editing[Command.UNDO.ordinal], compact = true)
                             Spacer(Modifier.width(1.dp).height(15.dp).background(colors.outlineVariant))
                             if (pins.first.isNotEmpty()) Strip(first, pins.first, buttons, if (alt && first === last) numbers else emptyList(), Modifier.weight(1f))
@@ -191,7 +201,7 @@ private fun LazyListState.numbered(): List<Any> {
                         toggle()
                     }
                 }
-                if (!draft && pins.second.isNotEmpty()) Strip(second, pins.second, buttons, if (alt) numbers else emptyList(),
+                if (mountStrip && pins.second.isNotEmpty()) Strip(second, pins.second, buttons, if (alt) numbers else emptyList(),
                     Modifier.fillMaxWidth().keyboardPart(progress, grow = true))
                 if (expanded) Box(Modifier.fillMaxWidth().heightIn(max = if (ime) 244.dp else 312.dp)
                     .padding(horizontal = 8.dp).testTag("tool-panel").arrive(draft, if (draft) 1 else 0)) {

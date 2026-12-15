@@ -16,6 +16,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.runtime.BroadcastFrameClock
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -509,6 +510,77 @@ class StudioTest {
         val spaces = (0..850).map { cardSpace(it.dp).value }
         assertEquals(48f, spaces.first(), .001f)
         assertTrue(spaces.zipWithNext().all { (a, b) -> b - a in 0f..1f })
+    }
+
+    @Test fun coldRestorePublishesThePreparedPrivateDraftWithCountsAndSelection() {
+        val archive = notebook()
+        val id = UUID.randomUUID().toString()
+        val source = "初雪落下了。".repeat(50_000)
+        archive.setPreferences(Preferences(serif = false, punctuation = false, dark = true))
+        archive.save(Draft(id, source, 299999, 299994, 123456L, first = 299880, offset = 7,
+            ink = listOf(InkRange(0, 2)), format = 0))
+        archive.setPrivatePapers(setOf(id))
+        archive.setLastId(id)
+        val s = studio()
+        await { !s.blocked }
+        val paper = requireNotNull(s.book)
+        assertEquals(id, paper.id); assertEquals(source, paper.snapshot())
+        assertEquals(299999, paper.start); assertEquals(299994, paper.end)
+        assertEquals(299880 to 7, s.viewport)
+        assertTrue(s.privatePaper && !s.sensing && s.prefs.dark && !s.markdown)
+        assertNull(s.pageFont)
+        val counts = paper.counts(s.prefs.punctuation, s.prefs.englishWords)
+        assertEquals(250000, counts.total); assertEquals(5, counts.selected); assertEquals(2, counts.ai)
+        assertEquals(SaveState.SAVED, s.saving)
+    }
+
+    @Test fun firstTapKeepsOneEditorAndOnePreeditThroughoutTheInsetAnimation() {
+        val archive = notebook()
+        val id = UUID.randomUUID().toString()
+        val source = "候车室的钟慢了七分钟。\n她把票角捋平。\n"
+        archive.save(Draft(id, source, source.length, source.length, 123456L))
+        archive.setPreferences(Preferences(toolRows = 2, strip = true))
+        archive.setLastId(id)
+        val progress = mutableStateOf(0f)
+        render(studio(), content = { s ->
+            MotionFeedback(true) {
+                Writing(s, requireNotNull(s.book), progress, WindowInsets(bottom = (progress.value * 540).toInt()))
+            }
+        }) {
+            val paper = native
+            val buffer = paper.editableText
+            val resting = paper.height
+            assertNotNull(app.pageFont)
+            assertEquals(source, buffer.toString())
+            capture("87-restored")
+            touch("paper", settleAfter = false)
+            assertTrue(paper.isFocused)
+            val input = requireNotNull(paper.onCreateInputConnection(EditorInfo()))
+            var top = node("open-card").boundsInRoot.top
+            for (step in 1..10) {
+                progress.value = step / 10f
+                if (step == 2) input.setComposingText("yu", 1)
+                frames(3)
+                val next = node("open-card").boundsInRoot.top
+                assertTrue("$step / $top -> $next", next < top)
+                top = next
+                assertSame(paper, native); assertSame(buffer, paper.editableText)
+                assertTrue(paper.isFocused)
+                if (step < 10) assertEquals("height at $step", resting, paper.height)
+                if (step >= 2) {
+                    assertTrue(paper.composing)
+                    assertEquals(source + "yu", buffer.toString())
+                }
+                if (step == 6) capture("88-first-preedit")
+            }
+            assertTrue(paper.height <= resting - 540)
+            input.commitText("雨", 1); settle()
+            assertFalse(paper.composing); assertEquals(source + "雨", app.book!!.snapshot())
+            assertEquals(source + "雨", buffer.toString()); assertEquals(buffer.length, paper.selectionEnd)
+            capture("89-first-commit")
+            progress.value = 0f; settle()
+            assertEquals(resting, paper.height); assertSame(buffer, native.editableText)
+        }
     }
 
     @Test fun toolbarFollowsInsetsAndReversesWithoutMovingCommandsOrReplacingTheEditor() {
