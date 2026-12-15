@@ -511,6 +511,28 @@ class StudioTest {
         assertTrue(spaces.zipWithNext().all { (a, b) -> b - a in 0f..1f })
     }
 
+    @Test fun toolbarFollowsInsetsAndReversesWithoutMovingCommandsOrReplacingTheEditor() {
+        assertEquals(.5f, keyboardFraction(0, 600, 300, 1f))
+        assertEquals(.5f, keyboardFraction(600, 0, 300, 0f))
+        assertEquals(1f, keyboardFraction(600, 720, 630, 0f))
+        assertEquals(.4f, keyboardFraction(0, 0, 0, .4f))
+        val progress = mutableStateOf(0f)
+        render(handwritten(passage, Preferences(toolRows = 2, strip = true)), content = { s ->
+            MotionFeedback(true) { Writing(s, requireNotNull(s.book), progress) }
+        }) {
+            val paper = native
+            fun position() = node("open-card").boundsInRoot
+            draw("73-tools-hidden"); val start = position()
+            progress.value = .6f; frames(4); capture("74-tools-moving"); val mid = position()
+            progress.value = 1f; frames(4); capture("75-tools-open"); val end = position()
+            assertEquals(start.left, mid.left, 1f); assertEquals(start.left, end.left, 1f)
+            assertTrue("$start $mid $end", start.top > mid.top && mid.top > end.top)
+            progress.value = .6f; frames(4); assertEquals(mid.top, position().top, 1f)
+            progress.value = 0f; frames(4); assertEquals(start.top, position().top, 1f)
+            assertSame(paper, native); assertEquals(passage, native.editableText.toString())
+        }
+    }
+
     @Test fun cardReversesMidFlightAndDisablingMotionSettlesWithoutReplacingTheEditor() {
         val moving = mutableStateOf(true)
         render(handwritten(passage), content = { s ->
@@ -1113,6 +1135,30 @@ class StudioTest {
             touch("tool-tab-SYMBOLS"); touch("tool-s:《》")
             assertEquals("《$source》", native.editableText.toString())
             touch("tool-tab-TEMPLATES"); touch("template-new"); touch("template-slot")
+        }
+    }
+
+    @Test fun switchCardFormatWithoutLosingDraftAndInteractWithNativePages() {
+        render(handwritten(passage, Preferences(motion = false))) {
+            touch("open-card"); instruction().editableText.append("把这一场做成分支练习")
+            touch("HTML"); val q = requireNotNull(app.question)
+            assertEquals("HTML", q.style); draw("76-html-entry")
+            touch("A2UI"); assertEquals("A2UI", q.style); assertEquals("把这一场做成分支练习", instruction().editableText.toString())
+            val raw = """{"surfaceUpdate":{"surfaceId":"s","components":[
+                {"id":"r","component":{"Card":{"child":"tabs"}}},
+                {"id":"tabs","component":{"Tabs":{"tabItems":[{"title":{"literalString":"她的选择"},"child":"choice"},{"title":{"literalString":"叙事节奏"},"child":"controls"}]}}},
+                {"id":"choice","component":{"MultipleChoice":{"label":{"literalString":"听见广播，她先做什么？"},"options":[{"label":{"literalString":"再捋一次票角"},"value":"1"},{"label":{"literalString":"让第一班车开走"},"value":"2"}]}}},
+                {"id":"controls","component":{"Column":{"children":{"explicitList":["note","slider"]}}}},
+                {"id":"note","component":{"Text":{"text":{"literalString":"把沉默留在广播和起身之间。试试把这段停顿拉长，再读一次。"}}}},
+                {"id":"slider","component":{"Slider":{"label":{"literalString":"停顿秒数"},"maxValue":10,"value":{"literalNumber":4}}}}
+            ]}}
+            {"beginRendering":{"surfaceId":"s","root":"r"}}""".trimIndent()
+            val surface = requireNotNull(io.github.wboat.mean.next.ai.parseAnswerSurface(raw))
+            q.surface = surface; q.answer = surface.plainText; q.complete = true
+            settle(); touch("choice-0-1"); assertEquals("1", q.localFields[0]); draw("77-choice")
+            touch("surface-tab-1"); node("slider-2"); draw("78-slider")
+            touch("card-fold"); touch("card-handle"); node("slider-2"); touch("surface-tab-0")
+            assertEquals("1", q.localFields[0]); assertNull(q.worker); assertEquals(passage, native.editableText.toString())
         }
     }
 

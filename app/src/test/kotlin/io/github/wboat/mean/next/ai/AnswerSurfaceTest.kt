@@ -18,6 +18,21 @@ class AnswerSurfaceTest {
 
     private val body = node("r", """"Text":{"text":{"literalString":"小雨"}}""")
 
+    @Test fun commonLocalComponentsAcceptFormattedJsonAndRejectInvalidConstraints() {
+        val raw = snapshot(node("r", """"List":{"children":{"explicitList":["a","b","c","d","e"]}}"""),
+            node("a", """"DateTimeInput":{"label":{"literalString":"出发时间"},"enableTime":true}"""),
+            node("b", """"TextField":{"label":{"literalString":"写一句话"}}"""),
+            node("c", """"Slider":{"label":{"literalString":"速度"},"minValue":1,"maxValue":10,"value":{"literalNumber":5}}"""),
+            node("d", """"Progress":{"label":{"literalString":"进度"},"value":75}"""),
+            node("e", """"MultipleChoice":{"options":[{"value":"x","label":{"literalString":"晴"}},{"value":"y","label":{"literalString":"雨"}}],"maxAllowedSelections":2}"""))
+        val surface = requireNotNull(parseAnswerSurface("```jsonl\n${raw.replace(",", ",\n")}\n```"))
+        assertEquals(listOf("datetime", "field", "slider", "progress", "choice"), surface.items.map { it.kind })
+        assertEquals(5f, surface.items[2].number)
+        assertNull(parseAnswerSurface(raw.replace(":5}", ":15}")))
+        assertNull(parseAnswerSurface(raw.replace("Selections\":2", "Selections\":3")))
+        assertNull(parseAnswerSurface(raw.replace("\"y\"", "\"x\"")))
+    }
+
     @Test fun traversesExplicitOrderAndKeepsCheckStateLocal() {
         val jsonl = snapshot(
             card("r", "column"),

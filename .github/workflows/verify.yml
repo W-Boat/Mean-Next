@@ -31,6 +31,13 @@ jobs:
       - run: sdkmanager --channel=3 'platforms;android-37.2' 'build-tools;36.0.0'
       - run: bash gradlew :app:lintDebug --max-workers=2
       - run: bash gradlew :app:testDebugUnitTest --max-workers=2
+      - name: 验证合成 HTML 卡片的脚本交互与页面隔离
+        run: |
+          set -euo pipefail
+          cd app/build/reports/mean-next
+          test -s interaction.html
+          google-chrome --headless --disable-gpu --disable-background-networking --disable-dev-shm-usage --user-data-dir="$RUNNER_TEMP/mean-card" --window-size=390,420 --virtual-time-budget=2500 --screenshot=79-html-play.png --dump-dom "file://$PWD/interaction.html" > "$RUNNER_TEMP/card-dom.html"
+          grep -q '<title>PASS-OPAQUE-INTERACTION</title>' "$RUNNER_TEMP/card-dom.html"
       - name: 测试异常时检查设置类的方法签名
         if: failure()
         run: |
@@ -56,6 +63,7 @@ jobs:
             61-pin-selected 62-answer-card 63-answer-edge 64-answer-full 65-checklist 66-checked
             67-answer-line 68-card-night 69-card-entry
             70-motion-start 71-motion-rising 72-motion-rest
+            73-tools-hidden 74-tools-moving 75-tools-open 76-html-entry 77-choice 78-slider 79-html-play
           )
           printf 'scene\tcreated_utc\tcommit\trun\tattempt\tsha256\n' > provenance.tsv
           for name in "${scenes[@]}"; do
@@ -79,6 +87,8 @@ jobs:
             '63-answer-edge 67-answer-line' '62-answer-card 68-card-night'
             '69-card-entry 62-answer-card'
             '70-motion-start 71-motion-rising' '71-motion-rising 72-motion-rest'
+            '73-tools-hidden 74-tools-moving' '74-tools-moving 75-tools-open'
+            '69-card-entry 76-html-entry' '77-choice 78-slider'
           )
           for pair in "${transitions[@]}"; do
             read -r before after <<< "$pair"

@@ -76,6 +76,28 @@ class ConversationTest {
         assertEquals("", next.answer); assertNull(s.adopt(next)); assertEquals(author, s.book!!.snapshot())
     }
 
+    @Test fun htmlStaysPrivateUntilCompleteAndOnlyReadableTextIsCarried() {
+        notebook.setPreferences(prefs)
+        val s = Studio(RuntimeEnvironment.getApplication(), notebook) { selected, input, parent, notes ->
+            requests += listOf(selected, input, parent, notes)
+            kotlinx.coroutines.flow.flow {
+                emit("<h1>猜谜</h1><script>"); kotlinx.coroutines.delay(120); emit("let secret=1;</script><button>看答案</button>")
+            }
+        }
+        await { !s.blocked }; s.foreground(true); s.edit(0, 0, author, true); s.openCard()
+        val q = s.current()
+        q.input = "出个谜语"; q.style = "HTML"; s.send(q); advance(20)
+        assertTrue(q.running); assertEquals("", q.answer); assertNull(q.html)
+        q.cardStep = 1; await { !q.running }
+        assertTrue(q.complete); assertNotNull(q.html); assertEquals("猜谜", q.chosen); assertEquals(1, q.cardStep)
+        s.follow(q)
+        val next = s.current()
+        assertEquals("HTML", next.style); assertEquals("猜谜", next.parent)
+        next.input = "再来"; s.send(next); advance(20); s.stop(next); advance(160)
+        assertEquals("猜谜", requests.last()[2]); assertNull(next.html); assertEquals("", next.answer)
+        assertEquals(author, s.book!!.snapshot())
+    }
+
     @Test fun hashIsOneExplicitRequestWithNoAmbientMemoryOrMutation() {
         val s = start()
         s.quick()

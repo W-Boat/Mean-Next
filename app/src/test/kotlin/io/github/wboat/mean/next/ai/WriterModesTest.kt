@@ -16,7 +16,7 @@ class WriterModesTest {
 
     @Test fun manualModesUseFixedRulesAndKeepTextOutOfTheSystemRole() {
         for (kind in listOf("讨论", "改写", "仿写", "反驳", "续写", "陪伴")) {
-            for (style in listOf("短答", "反问", "备选", "展开", "A2UI")) {
+            for (style in listOf("短答", "反问", "备选", "展开", "A2UI", "HTML")) {
                 val list = messages(writerBody("m", "原句甲", "要求乙", kind == "改写", kind, style))
                 val system = list.getJSONObject(0).getString("content")
                 assertTrue(system.contains(kind) && system.contains(style))
@@ -24,6 +24,7 @@ class WriterModesTest {
                 assertFalse(system.contains("原句甲") || system.contains("要求乙"))
                 assertEquals(style == "备选", system.contains("1. 正文"))
                 assertEquals(style == "A2UI", system.contains("surfaceUpdate"))
+                assertEquals(style == "HTML", system.contains("JavaScript"))
             }
         }
         for (kind in listOf("查证", "执行", "任意规则")) {

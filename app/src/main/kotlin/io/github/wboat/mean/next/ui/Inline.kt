@@ -226,6 +226,15 @@ import kotlin.math.roundToInt
     Column(Modifier.fillMaxWidth()) {
         val available = !closing && !s.blocked && !s.connecting
         val summary = requestSummary(s, q)
+        if (q.docked && !s.expanded) {
+            ChoiceStrip(cardFormats, q.style) { format ->
+                if (available && s.question === q && !q.running && !q.complete && !q.preediting && draft.ready()) {
+                    s.pauseChat(q)
+                    q.style = format
+                    q.error = ""
+                }
+            }
+        }
         // Reposition the same AndroidView on resize so preedit, selection and the input connection survive.
         Layout(content = {
             InstructionField(s, q, draft, ::submit, onLiteral, Modifier.fillMaxWidth(), short)
@@ -258,6 +267,8 @@ import kotlin.math.roundToInt
             }
         }
         if (q.error.isNotBlank() && !(q.quick && connect && q.error == summary)) InlineNote(q.error, error = true)
+        else if (q.docked && !s.expanded && !short && q.style == "HTML") InlineNote("卡内运行互动页面。写入和追问只用静态文字。")
+        else if (q.docked && !s.expanded && !short && q.style == "A2UI") InlineNote("可生成分栏、清单、选项、滑杆或问答。操作留在本机。")
         val scopeLabel = stringResource(if (s.expanded) R.string.inline_scope_hide else R.string.inline_scope)
         if (q.continuous && s.sensing && !connect && !q.quietOnly) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {

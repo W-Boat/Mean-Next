@@ -52,7 +52,7 @@ private fun LazyListState.numbered(): List<Any> {
 }
 
 @Composable internal fun WritingTools(
-    s: Studio, view: () -> PaperEdit?, ime: Boolean, expanded: Boolean, toggle: () -> Unit,
+    s: Studio, view: () -> PaperEdit?, ime: Boolean, reveal: State<Float>, expanded: Boolean, toggle: () -> Unit,
     apply: (Patch) -> Unit, ask: (Boolean) -> Unit, visibility: (Boolean) -> Unit,
     maxHeight: Dp, modifier: Modifier = Modifier,
     status: @Composable (Modifier) -> Unit = { Status(s, it) },
@@ -113,6 +113,8 @@ private fun LazyListState.numbered(): List<Any> {
             val rows = visibleRows(count, landscape, maxHeight >= if (expanded) 196.dp else 98.dp)
             val tight = maxHeight < 150.dp
             val show = rows > 0 && (ime || alt) && !draft
+            val progress = if (alt || expanded || draft || rows == 0) rememberUpdatedState(if (show) 1f else 0f) else reveal
+            val needStatus by remember(progress) { derivedStateOf { progress.value < 1f } }
             val suggestions = s.suggestions
             // Never scroll to the beginning for a suggestion. Keep the user's pinned keys anchored.
             val pins = remember(tools, rows, suggestions) { tools.displayRows(rows, suggestions) }
@@ -153,14 +155,16 @@ private fun LazyListState.numbered(): List<Any> {
             Column(Modifier.fillMaxWidth().then(frame)) {
                 if (!expanded) HorizontalDivider(Modifier.padding(horizontal = 18.dp), thickness = .5.dp, color = colors.outlineVariant)
                 if (!expanded || show || draft) Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (show) {
-                        buttons.Key(editing[Command.UNDO.ordinal], compact = true)
-                        Spacer(Modifier.width(1.dp).height(15.dp).background(colors.outlineVariant))
-                    }
                     if (host.filling && !draft) IconCommand(Mark.ARROW, stringResource(R.string.tool_next), Modifier.testTag("template-next"), primary = true) { host.next() }
-                    if (show && pins.first.isNotEmpty()) {
-                        Strip(first, pins.first, buttons, if (alt && first === last) numbers else emptyList(), Modifier.weight(1f))
-                    } else status(Modifier.weight(1f))
+                    Box(Modifier.weight(1f).height(48.dp)) {
+                        if (needStatus) status(Modifier.fillMaxSize().keyboardPart(progress, incoming = false))
+                        if (!draft && rows > 0) Row(Modifier.fillMaxSize().keyboardPart(progress), verticalAlignment = Alignment.CenterVertically) {
+                            buttons.Key(editing[Command.UNDO.ordinal], compact = true)
+                            Spacer(Modifier.width(1.dp).height(15.dp).background(colors.outlineVariant))
+                            if (pins.first.isNotEmpty()) Strip(first, pins.first, buttons, if (alt && first === last) numbers else emptyList(), Modifier.weight(1f))
+                            else status(Modifier.weight(1f))
+                        }
+                    }
                     val q = s.question?.takeUnless { it.stale }
                     if (s.hasSelection && !draft) {
                         IconCommand(Mark.REWRITE, stringResource(R.string.tool_rewrite), Modifier.testTag("rewrite"), enabled = !s.blocked) {
@@ -187,7 +191,8 @@ private fun LazyListState.numbered(): List<Any> {
                         toggle()
                     }
                 }
-                if (show && pins.second.isNotEmpty()) Strip(second, pins.second, buttons, if (alt) numbers else emptyList(), Modifier.fillMaxWidth())
+                if (!draft && pins.second.isNotEmpty()) Strip(second, pins.second, buttons, if (alt) numbers else emptyList(),
+                    Modifier.fillMaxWidth().keyboardPart(progress, grow = true))
                 if (expanded) Box(Modifier.fillMaxWidth().heightIn(max = if (ime) 244.dp else 312.dp)
                     .padding(horizontal = 8.dp).testTag("tool-panel").arrive(draft, if (draft) 1 else 0)) {
                     if (draft) TemplateEditor(original, tools, { draft = false }) { item ->

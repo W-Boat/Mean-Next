@@ -145,7 +145,8 @@ internal fun requestSummary(s: Studio, q: Question): String {
         }
         ChoiceStrip(styles, q.style) { style -> modify {
             q.style = style
-            if (style == "展开" || style == "A2UI") {
+            q.error = ""
+            if (q.cardStyle) {
                 q.cardStep = 3
                 s.collapse(q)
             }
@@ -162,8 +163,9 @@ internal fun requestSummary(s: Studio, q: Question): String {
 // Values to the left are request protocol keys, independent of the locale of the visible label.
 private val kinds = mapOf("讨论" to R.string.inline_discussion, "续写" to R.string.glyph_continue,
     "仿写" to R.string.inline_imitate, "反驳" to R.string.inline_rebut, "陪伴" to R.string.inline_companion)
+internal val cardFormats = mapOf("展开" to R.string.inline_expand, "A2UI" to R.string.inline_surface, "HTML" to R.string.inline_html)
 private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.string.inline_rhetorical,
-    "备选" to R.string.inline_options, "展开" to R.string.inline_expand, "A2UI" to R.string.inline_surface)
+    "备选" to R.string.inline_options) + cardFormats
 
 @Composable internal fun scopeSummary(q: Question, summary: String): String {
     val intent = if (q.rewrite) R.string.glyph_rewrite else kinds[q.kind]
@@ -172,7 +174,7 @@ private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.stri
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable private fun ChoiceStrip(values: Map<String, Int>, selected: String, select: (String) -> Unit) {
+@Composable internal fun ChoiceStrip(values: Map<String, Int>, selected: String, select: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
     FlowRow(Modifier.fillMaxWidth().background(colors.surfaceVariant, RoundedCornerShape(12.dp)).selectableGroup(),
         horizontalArrangement = Arrangement.SpaceEvenly) {

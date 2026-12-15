@@ -12,6 +12,8 @@ import io.github.wboat.mean.next.ai.validEndpoint
 import io.github.wboat.mean.next.ai.choices
 import io.github.wboat.mean.next.ai.AnswerSurface
 import io.github.wboat.mean.next.ai.parseAnswerSurface
+import io.github.wboat.mean.next.ai.HtmlCard
+import io.github.wboat.mean.next.ai.parseHtmlCard
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.store.*
 import io.github.wboat.mean.next.text.Manuscript
@@ -58,10 +60,15 @@ internal class Question(
     var input by mutableStateOf("")
     var answer by mutableStateOf("")
     var surface by mutableStateOf<AnswerSurface?>(null)
+    var html by mutableStateOf<HtmlCard?>(null)
+    val localFields = mutableStateMapOf<Int, String>()
+    val selectedTabs = mutableStateMapOf<io.github.wboat.mean.next.ai.SurfaceNode, Int>()
+    var initialSurface: AnswerSurface? = null
     var cardStep by mutableIntStateOf(3)
     var cardScroll = 0
     var inCard by mutableStateOf(false)
-    val docked: Boolean get() = !stale && (inCard || surface != null || style == "展开" || style == "A2UI" ||
+    val cardStyle get() = style == "展开" || style == "A2UI" || style == "HTML"
+    val docked: Boolean get() = !stale && (inCard || surface != null || html != null || cardStyle ||
         (complete || running) && style != "备选" && (answer.length >= 180 || answer.count { it == '\n' } >= 5))
     var error by mutableStateOf("")
     var running by mutableStateOf(false)
@@ -1110,10 +1117,14 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             history = turns, originalRewrite = keepRewrite, reversed = q.reversed)
         next.input = input
         next.inCard = q.docked || turns.size >= 2
-        if (q.style == "展开" || retainCurrent) next.style = q.style
+        if (q.cardStyle || retainCurrent) next.style = q.style
         if (retainCurrent && q.complete) {
             next.answer = q.answer; next.options = q.options; next.pick = q.pick; next.complete = true
             next.surface = q.surface
+            next.html = q.html
+            next.initialSurface = q.initialSurface
+            next.localFields.putAll(q.localFields)
+            next.selectedTabs.putAll(q.selectedTabs)
         }
         question = next
         inlineVisible = true
@@ -1195,6 +1206,10 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         q.error = ""
         q.answer = ""
         q.surface = null
+        q.html = null
+        q.initialSurface = null
+        q.localFields.clear()
+        q.selectedTabs.clear()
         q.cardScroll = 0
         q.cardStep = 3
         val task = viewModelScope.launch(start = CoroutineStart.LAZY) {
@@ -1209,7 +1224,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
                     collected.append(delta)
                     val now = SystemClock.uptimeMillis()
                     if (last == 0L || now - last >= 32L) {
-                        if (variant != "A2UI") q.answer = collected.toString()
+                        if (variant != "A2UI" && variant != "HTML") q.answer = collected.toString()
                         last = now
                     }
                 }
@@ -1219,11 +1234,22 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
                     val rendered = withContext(Dispatchers.Default) { parseAnswerSurface(raw) }
                     ensureActive()
                     if (rendered == null) {
-                        q.error = "无法显示互动清单。可改选短答或长回答再试。"
+                        q.error = "卡片结构不完整或包含不支持的组件。可切换长回答重试。"
                         return@launch
                     }
                     q.surface = rendered
+                    q.initialSurface = rendered
                     q.answer = rendered.plainText
+                } else if (variant == "HTML") {
+                    val card = withContext(Dispatchers.Default) { parseHtmlCard(raw) }
+                    ensureActive()
+                    if (card == null) {
+                        q.error = "HTML 内容不完整或包含外部资源。请重试或切换长回答。"
+                        return@launch
+                    }
+                    q.html = card
+                    q.answer = card.text
+                    if (q.cardStep == 3) q.cardStep = 4
                 } else q.answer = raw
                 if (variant == "备选") q.options = choices(q.answer)
                 q.complete = q.answer.isNotBlank()

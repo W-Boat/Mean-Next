@@ -104,8 +104,13 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
         }
     }
     val surface = q.surface
+    val html = q.html
+    var reading by remember(html) { mutableStateOf(false) }
+    var failed by remember(html) { mutableStateOf(false) }
+    val web = html != null && !reading && !reviewing && !failed
     val caption = when {
-        q.style == "A2UI" || surface != null -> stringResource(R.string.inline_surface)
+        q.style == "HTML" -> if (reading || failed) "HTML · 文字" else "HTML · 互动"
+        q.style == "A2UI" || surface != null -> "A2UI · 互动"
         q.continuous -> "追问 · 第 ${q.history.size + 1} 轮"
         q.style == "展开" -> stringResource(R.string.inline_expand)
         else -> "回答"
@@ -178,6 +183,10 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                     }, fontSize = 14.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         color = if (step == 1) colors.onSurface else colors.onSurfaceVariant)
                 }
+                if (html != null && !failed && !reviewing && !small) {
+                    IconCommand(if (reading) Mark.CARD else Mark.BOOK, if (reading) "回到互动" else "查看写入文字",
+                        Modifier.testTag("html-mode"), enabled = active) { reading = !reading }
+                }
                 CardIcon(if (step == 4) Mark.HALF else Mark.PREVIOUS,
                     if (step == 4) "收至半屏" else "向上展开", active) { snap(if (step == 4 || small) 3 else 4) }
                 CardIcon(Mark.CLOSE, "关闭回答", active) { s.dismissQuestion() }
@@ -190,12 +199,13 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
             if (visible) Text(q.answer.take(320), Modifier.clearAndSetSemantics { }.padding(horizontal = 17.dp),
                 fontSize = 16.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant, maxLines = 8)
         }
+        if (html != null) InteractiveHtml(html, web && !small, Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp)) { failed = true }
         if (!small) {
             if (!q.complete && !q.running || q.options.isNotEmpty()) {
                 conversation(Modifier.weight(1f).padding(horizontal = 16.dp))
             } else {
                 val reviewScroll = rememberScrollState()
-                Column(Modifier.fillMaxWidth().weight(1f).padding(bottom = 6.dp).arrive(reviewing, if (reviewing) 1 else 0)
+                if (!web) Column(Modifier.fillMaxWidth().weight(1f).padding(bottom = 6.dp).arrive(reviewing, if (reviewing) 1 else 0)
                     .verticalScroll(if (reviewing) reviewScroll else scroll)
                     .padding(horizontal = 17.dp)) {
                     if (reviewing) {
@@ -208,9 +218,10 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                                 fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp)
                             Text(previous.answer, fontSize = 15.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant)
                         }
-                    } else if (surface != null) Checklist(surface, active) { next ->
+                    } else if (surface != null) NativeSurface(q, surface, active) { next ->
                         if (!s.blocked && s.question === q && q.surface === surface) { q.surface = next; q.answer = next.plainText }
                     } else {
+                        if (failed) InlineNote("互动页面不可用，已显示静态文字。", error = true)
                         if (q.input.isNotBlank()) Text(q.input, Modifier.padding(bottom = 10.dp), fontWeight = FontWeight.SemiBold,
                             fontSize = 19.sp, lineHeight = 28.sp)
                         if (q.answer.isNotBlank()) SelectionContainer {
@@ -219,7 +230,11 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                                 fontSize = size.sp, lineHeight = (size * 1.58f).sp,
                                 style = MaterialTheme.typography.bodyLarge.copy(lineBreak = LineBreak.Paragraph))
                         }
-                        if (q.running && q.answer.isBlank()) Text(if (q.style == "A2UI") "正在整理清单…" else "正在写…",
+                        if (q.running && q.answer.isBlank()) Text(when (q.style) {
+                            "A2UI" -> "正在组织卡片…"
+                            "HTML" -> "正在制作互动页面…"
+                            else -> "正在写…"
+                        },
                             fontSize = 14.sp, color = colors.onSurfaceVariant)
                     }
                     if (q.error.isNotBlank()) InlineNote(q.error, error = true)
@@ -232,7 +247,8 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                     else if (reviewing) InlineAction("回到回答", Modifier.testTag("card-resume"), enabled = active, mark = Mark.BACK) {
                         reviewing = false
                     } else {
-                        InlineAction(stringResource(if (q.rewrite) R.string.inline_replace else R.string.inline_write),
+                        if (web) InlineAction("预览写入文字", Modifier.testTag("html-preview"), enabled = active, mark = Mark.BOOK) { reading = true }
+                        else InlineAction(stringResource(if (q.rewrite) R.string.inline_replace else R.string.inline_write),
                             Modifier.testTag("card-adopt"), enabled = active, accented = true,
                             mark = if (q.rewrite) Mark.REPLACE else Mark.INSERT, click = adopt)
                         if (s.sensing) InlineAction("追问", Modifier.testTag("card-follow"), enabled = active, mark = Mark.FOLLOW) { s.follow(q) }
@@ -250,9 +266,9 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
     IconCommand(mark, label, enabled = enabled, onClick = onClick)
 }
 
-@Composable private fun Checklist(surface: AnswerSurface, enabled: Boolean, change: (AnswerSurface) -> Unit) {
+@Composable internal fun SurfaceLeaf(surface: AnswerSurface, index: Int, enabled: Boolean, change: (AnswerSurface) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    surface.items.forEachIndexed { index, item ->
+    val item = surface.items[index]
         when (item.kind) {
             "title" -> Text(item.text, Modifier.padding(bottom = 10.dp).semantics { heading() },
                 fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
@@ -279,8 +295,6 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                     color = if (item.checked) colors.onSurfaceVariant else colors.onSurface,
                     textDecoration = if (item.checked) TextDecoration.LineThrough else null)
             }
-            else -> Text(item.text, fontSize = 15.sp, lineHeight = 24.sp, color = colors.onSurfaceVariant,
-                style = MaterialTheme.typography.bodyMedium.copy(lineBreak = LineBreak.Heading))
+            else -> Text(item.text, Modifier.padding(bottom = 8.dp), fontSize = 16.sp, lineHeight = 26.sp, color = colors.onSurface)
         }
-    }
 }

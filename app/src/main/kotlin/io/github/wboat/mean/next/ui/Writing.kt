@@ -16,6 +16,7 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.key.*
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -51,13 +52,14 @@ private class PaperHost {
 }
 
 @OptIn(ExperimentalLayoutApi::class)
-@Composable internal fun Writing(s: Studio, m: Manuscript) {
+@Composable internal fun Writing(s: Studio, m: Manuscript, keyboardProgress: State<Float>? = null) {
     val host = remember(m) { PaperHost() }
     val colors = MaterialTheme.colorScheme
     val p = s.prefs
     val keyboard = LocalSoftwareKeyboardController.current
     val density = LocalDensity.current
     val ime = WindowInsets.isImeVisible
+    val reveal = keyboardProgress ?: keyboardReveal(ime)
     val imeInsets = WindowInsets.ime
     val target = WindowInsets.imeAnimationTarget
     val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
@@ -198,12 +200,14 @@ private class PaperHost {
                     IconCommand(Mark.BOOK, stringResource(R.string.desk_library), enabled = !s.blocked) { setKeyboardVisible(false); s.library() }
                     Spacer(Modifier.weight(1f))
                     if (inline) {
-                        if (ime) IconAction(Mark.HIDE_KEYBOARD, stringResource(R.string.desk_hide_keyboard)) { setKeyboardVisible(false) }
+                        Box(Modifier.keyboardPart(reveal)) {
+                            IconAction(Mark.HIDE_KEYBOARD, stringResource(R.string.desk_hide_keyboard)) { setKeyboardVisible(false) }
+                        }
                         if (!docked && (s.connecting || q?.complete == true || q?.running == true))
                             IconAction(Mark.CLOSE, stringResource(R.string.desk_end_conversation), !s.blocked) { s.dismissQuestion() }
                     } else {
                         val enabled = !s.blocked && !s.deskBusy
-                        if (!ime || !p.strip || desk.isNotEmpty()) {
+                        Row(if (p.strip && p.toolRows > 0 && desk.isEmpty()) Modifier.keyboardPart(reveal, incoming = false) else Modifier) {
                             IconAction(Mark.UNDO, stringResource(R.string.desk_undo), enabled && s.canUndo) { commit(s::undo) }
                             if (wide) IconAction(Mark.REDO, stringResource(R.string.desk_redo), enabled && s.canRedo) { commit(s::redo) }
                         }
@@ -305,7 +309,18 @@ private class PaperHost {
                             undoRequested = { commit(s::undo) }
                             redoRequested = { commit(s::redo) }
                         }
-                    }, modifier = Modifier.fillMaxSize().padding(top = head, bottom = 4.dp).testTag("paper")
+                    }, modifier = Modifier.fillMaxSize().padding(top = head, bottom = 4.dp)
+                        .layout { child, bounds ->
+                            // When the whole draft fits, clip the changing viewport over one measured
+                            // EditText. Long or scrolled drafts keep native caret and selection tracking.
+                            val view = host.view
+                            val moving = !inline && desk.isEmpty() && !s.toolsOpen && reveal.value > 0f && reveal.value < 1f
+                            val fits = moving && view != null && view.scrollY == 0 && !view.hasSelection() &&
+                                (view.layout?.height ?: Int.MAX_VALUE) <= bounds.maxHeight - view.totalPaddingTop - view.totalPaddingBottom
+                            val height = if (fits) maxOf(bounds.maxHeight, available.roundToPx()) else bounds.maxHeight
+                            val paper = child.measure(bounds.copy(minHeight = height, maxHeight = height))
+                            layout(paper.width, bounds.maxHeight) { paper.placeRelative(0, 0) }
+                        }.testTag("paper")
                         .onFocusChanged { if (!it.hasFocus) s.cancelPause() },
                         onReset = null, onRelease = { view ->
                             view.cancelKeyboard()
@@ -391,7 +406,7 @@ private class PaperHost {
                 } else if (desk.isNotEmpty() && !inline) DeskPanel(s, m,
                     Modifier.heightIn(max = (room - if (tight) 52.dp else 142.dp).coerceIn(72.dp, 400.dp)),
                     { setKeyboardVisible(false) }, { md, selection -> writeFile(md, selection) })
-                else if (!inline) WritingTools(s, ::current, ime, s.toolsOpen, { s.toolsOpen = !s.toolsOpen }, ::applyPatch,
+                else if (!inline) WritingTools(s, ::current, ime, reveal, s.toolsOpen, { s.toolsOpen = !s.toolsOpen }, ::applyPatch,
                     { rewrite -> if (q != null && !q.stale && !rewrite) s.reopen() else ask(rewrite) }, ::setKeyboardVisible,
                     (room - if (tight) 44.dp else 138.dp).coerceIn(52.dp, 356.dp), Modifier
                         .keyboardGesture(::setKeyboardVisible, firstRowOnly = true)) { modifier ->

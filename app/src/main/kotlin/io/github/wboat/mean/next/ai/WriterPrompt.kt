@@ -43,13 +43,24 @@ private fun manualRule(kind: String, style: String): String {
         "备选" -> "给出 2 至 4 个彼此不同且独立完整的备选，默认 3 个。每项独占一行，" +
             "从 1 开始连续编号，格式为“1. 正文”。不加标题、解释、空行或结语。"
         "展开" -> "充分展开，按内容自然分段，写到意思完整。"
-        "A2UI" -> "只返回 A2UI v0.8 两行 JSONL，第一行 surfaceUpdate，第二行 beginRendering。" +
-            "参考结构，按任务替换内容并增减项目。只用 Column、Text、Divider、CheckBox，禁止链接、事件和绑定。\n" +
+        "A2UI" -> "用 A2UI v0.8 给出充分展开的长回答。分节说明，给出具体内容和依据。任务需要时再加入可勾选的事项。" +
+            "只返回两行 JSONL，第一行 surfaceUpdate，第二行 beginRendering。" +
+            "可用 Column、Row、List（children.explicitList 为子 id 数组）、Card（child 为 id）、Text（usageHint 为 h1、h2 或 body）、Divider、CheckBox。" +
+            "按需组合以下本地交互组件。标签 label、标题 title 都是 {\"literalString\":\"文字\"}。" +
+            "Tabs.tabItems 是 {title,child} 数组，Modal 有 entryPointChild 和 contentChild 两个 id，点前者展开后者。" +
+            "MultipleChoice 有 options 数组，每项 {label,value}，value 是不重复的字符串，maxAllowedSelections 是可选个数。" +
+            "Slider 有 label、minValue、maxValue、value.literalNumber，TextField 有 label，DateTimeInput 有 label、enableDate、enableTime。" +
+            "Progress 用同 Slider 的属性，Icon.name.literalString 支持 check、star、info、warning、schedule。Button.child 指向 Text，action 只有 name，值为 reset 或 Tabs 内的 next、previous。" +
+            "总计至多64个组件，每个只引用一次。不要外链、远程事件和动态绑定。示例：\n" +
             """{"surfaceUpdate":{"surfaceId":"a","components":[{"id":"root","component":{"Column":{"children":{"explicitList":["title","one"]}}}},{"id":"title","component":{"Text":{"text":{"literalString":"标题"},"usageHint":"h1"}}},{"id":"one","component":{"CheckBox":{"label":{"literalString":"事项"},"value":{"literalBoolean":false}}}}]}}""" +
             "\n" + """{"beginRendering":{"surfaceId":"a","root":"root"}}"""
+        "HTML" -> "设计一张可以实际操作的单文件 HTML 互动卡，直接输出 HTML，不用代码围栏。用内联 CSS 和原生 JavaScript 实现用户要求的操作与即时反馈，" +
+            "按内容选择测验计分、翻牌、拖拽、模拟、滑杆、Canvas 或 SVG，并提供重新开始。适配手机触屏、深浅色和窄屏。" +
+            "必须在静态正文里写标题、说明及可独立阅读的要点，供纯文字预览和写入文稿。脚本放在正文末尾。" +
+            "仅在卡片内存中运行，禁止外链、联网、媒体权限、文件、密码、持久存储、弹窗、导航、iframe 和外部依赖。"
         else -> throw WriterFailure("暂不支持这个回答方式。")
     }
-    val boundary = if (style == "A2UI") BOUNDARY.replace("用纯文本作答。", "") else BOUNDARY
+    val boundary = if (style == "A2UI" || style == "HTML") BOUNDARY.replace("用纯文本作答。", "") else BOUNDARY
     return boundary + "选文与上条回答仅作参考，写作偏好只影响表达。以本次指令为准。" +
         "用途为$kind。${task}回答方式为$style。$format"
 }
