@@ -1175,6 +1175,25 @@ class StudioTest {
         }
     }
 
+    @Test fun markdownRevealsOnlyTheEditedParagraphAndCompletesTheNextPair() {
+        val text = "# 雨停之前\n\n**最后一班车** 到站时，她收起了伞。\n\n> 留到明天再说。\n\n- [x] 买票\n- [ ] 写信\n\n去 [站台](https://example.invalid) 等我。\n"
+        render(handwritten(text, Preferences(motion = false))) {
+            native.requestFocus(); native.setSelection(text.length); draw("80-markdown-folded")
+            val marker = text.indexOf("**")
+            assertEquals(0f, paintAt(marker).textScaleX, .001f)
+            native.setSelection(marker + 3); draw("81-markdown-source")
+            assertEquals(1f, paintAt(marker).textScaleX, .001f)
+            assertEquals(text, app.book!!.snapshot())
+            native.setSelection(text.length)
+            val input = requireNotNull(native.onCreateInputConnection(EditorInfo()))
+            input.commitText("*", 1); input.commitText("*", 1); input.commitText("等我", 1)
+            draw("82-markdown-complete")
+            assertEquals(text + "**等我**", native.editableText.toString())
+            assertEquals(text.length + 4, native.selectionEnd)
+            assertEquals(native.editableText.toString(), app.book!!.snapshot())
+        }
+    }
+
     @Test fun markdownIsPaintedOnTheEditableAndToolsLeaveItIntact() {
         val text = "# 南站\n\n她把车票放进了**旧信封**。\n\n> 到站以后，给我写信。\n\n" +
             "- [x] 买票\n- [ ] 寄信\n\n车次 `G102`，七点出发。"

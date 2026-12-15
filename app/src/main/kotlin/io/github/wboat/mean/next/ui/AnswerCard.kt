@@ -268,7 +268,7 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
 
 @Composable internal fun SurfaceLeaf(surface: AnswerSurface, index: Int, enabled: Boolean, change: (AnswerSurface) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val item = surface.items[index]
+    surface.items[index].let { item ->
         when (item.kind) {
             "title" -> Text(item.text, Modifier.padding(bottom = 10.dp).semantics { heading() },
                 fontSize = 19.sp, lineHeight = 28.sp, fontWeight = FontWeight.SemiBold)
@@ -297,4 +297,5 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
             }
             else -> Text(item.text, Modifier.padding(bottom = 8.dp), fontSize = 16.sp, lineHeight = 26.sp, color = colors.onSurface)
         }
+    }
 }

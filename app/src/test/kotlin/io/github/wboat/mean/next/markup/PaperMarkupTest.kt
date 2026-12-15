@@ -97,6 +97,26 @@ class PaperMarkupTest {
         assertTrue(text.getSpans(0, text.length, PaperSpan::class.java).isEmpty())
     }
 
+    @Test fun syntaxTakesNoSpaceUntilEnteredAndPlainModeRestoresEveryOffset() {
+        val source = "# 南站\n**雨** [站台](https://example.invalid)\n尾声"
+        val view = editor(source)
+        val renderer = PaperMarkup(view)
+        val buffer = view.editableText
+        val url = source.indexOf("https")
+        renderer.renderStyle(true, listOf(InkRange(url, url + 5)), ai, muted)
+        view.sizePaper()
+        assertEquals(0f, view.paintAt(0).textScaleX, .001f)
+        assertEquals(0f, view.paintAt(url).textScaleX, .001f)
+        assertEquals(1f, view.paintAt(source.indexOf('雨')).textScaleX, .001f)
+        assertTrue(view.requestFocus()); view.setSelection(source.indexOf("站台")); renderer.onPreDraw()
+        assertEquals(1f, view.paintAt(url).textScaleX, .001f)
+        view.setSelection(source.length); renderer.onPreDraw()
+        assertEquals(0f, view.paintAt(url).textScaleX, .001f)
+        renderer.renderStyle(false, emptyList(), ai, muted)
+        assertEquals(1f, view.paintAt(url).textScaleX, .001f)
+        assertSame(buffer, view.editableText); assertEquals(source, buffer.toString())
+    }
+
     @Test fun textPaintAndNativeMarginsCoverInlineAndBlockStyles() {
         val source = "# 甲\n### 乙\n**粗** *斜* ~~删~~ `码`\n> 引\n3. 序\n+ 项\n- [x] 完\n| 名 | 值 |\n| --- | --- |\n| A | B |\n"
         val view = editor(source)

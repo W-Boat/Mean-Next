@@ -61,7 +61,7 @@
     <string name="pref_serif">宋体</string>
     <string name="pref_system_font">系统字体</string>
     <string name="pref_markdown">默认使用 Markdown 排版</string>
-    <string name="pref_markdown_note">即时显示标题、粗体等样式，保留原始标记。单独指定格式的文稿不受影响。</string>
+    <string name="pref_markdown_note">即时排版，收起已写好的标记。点进段落可编辑源码，导出保留原文。</string>
     <string name="pref_paper_ink">纸色与标记</string>
     <string name="pref_night">深色</string>
     <string name="pref_white">白纸</string>
@@ -91,7 +91,7 @@
     <string name="pref_shortcuts_off">开启快捷栏后，才能用 Alt 和数字键调用工具。</string>
     <string name="pref_symbols">中文符号</string>
     <string name="pref_pairs">成对补全</string>
-    <string name="pref_pairs_note">输入左引号、括号或书名号时补上另一半。有选文时包住选文。</string>
+    <string name="pref_pairs_note">补全中文引号、括号和书名号。Markdown 里还补全强调、链接括号、行内代码和文末代码围栏。</string>
     <string name="pref_erase_pairs">成对删除</string>
     <string name="pref_erase_pairs_note">在一对空符号中间退格，同时删掉两侧符号。</string>
     <string name="pref_exit_quotes">回车跳出引号</string>

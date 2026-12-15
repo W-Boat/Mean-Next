@@ -29,6 +29,7 @@ internal class PaperMarkup(private val host: EditText) : TextWatcher, View.OnAtt
     private var from = 0
     private var to = 0
     private var cursor = -1
+    private var anchor = -1
 
     init {
         host.addTextChangedListener(this)
@@ -107,6 +108,7 @@ internal class PaperMarkup(private val host: EditText) : TextWatcher, View.OnAtt
             dirty = true
         }
         val caret = if (enabled && host.isFocused) host.selectionEnd else -1
+        val selection = if (caret >= 0) host.selectionStart else -1
         val layout = host.layout?.takeIf { it.lineCount > 0 && host.height > 0 }
         // Avoid styling hundreds of paragraphs at the top before a restored viewport is known.
         if (layout == null && text.length > INITIAL) return
@@ -114,12 +116,13 @@ internal class PaperMarkup(private val host: EditText) : TextWatcher, View.OnAtt
         val last = layout?.getLineForVertical(host.scrollY + host.height) ?: 0
         val visibleStart = layout?.getLineStart(first)?.coerceIn(0, text.length) ?: 0
         val visibleEnd = layout?.getLineEnd(last)?.coerceIn(visibleStart, text.length) ?: text.length
-        if (!dirty && cursor == caret && visibleStart >= from && visibleEnd <= to) return
+        if (!dirty && cursor == caret && anchor == selection && visibleStart >= from && visibleEnd <= to) return
 
         drawing = true
         try {
             dirty = false
             cursor = caret
+            anchor = selection
             // A small overscan keeps the same spans through normal scroll and measurement changes.
             from = if (layout != null) layout.getLineStart(maxOf(0, first - 4)).coerceIn(maxOf(0, visibleStart - PAD), visibleStart)
                 else 0
@@ -144,9 +147,14 @@ internal class PaperMarkup(private val host: EditText) : TextWatcher, View.OnAtt
                     var lastOffset = minOf(to, from + LIMIT)
                     if (lastOffset < to && text[lastOffset - 1].isHighSurrogate()) lastOffset++
                     val window = TextUtils.substring(text, from, lastOffset)
-                    for (local in parser.parse(window, prefix, caret - from)) {
+                    for (local in parser.parse(window, prefix, caret - from, selection - from)) {
                         val mark = local.copy(start = local.start + from, end = local.end + from)
-                        if (mark.kind == Kind.SYNTAX) addMuted(desired, mark) else desired += mark
+                        if (mark.kind != Kind.SYNTAX) desired += mark
+                        else if (mark.value != KEEP_MARKER) {
+                            // Independent of author colour. A zero-advance run retains the original
+                            // UTF-16 positions for selection, the IME, Markdown export and undo.
+                            desired += mark
+                        } else addMuted(desired, mark)
                     }
                 }
             }

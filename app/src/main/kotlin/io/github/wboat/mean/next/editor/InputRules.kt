@@ -41,6 +41,7 @@ internal class InputRules(private val context: WakeContext) {
     fun type(text: CharSequence, a: Int, b: Int, key: Char): InputChange? {
         if (a !in 0..text.length || b !in 0..text.length) return null
         if (key == '\n') return if (a == b) enter(text, a) else null
+        if (markdown && pairs && key in "*_~`[]() ") return markdownKey(text, a, b, key)
         if (!pairs || key !in open && key !in close) return null
         val from = minOf(a, b)
         val to = maxOf(a, b)
@@ -61,6 +62,14 @@ internal class InputRules(private val context: WakeContext) {
     fun erase(text: CharSequence, at: Int): InputChange? {
         if (at !in 1..text.length) return null
         val left = text[at - 1]
+        if (markdown && erasePairs && left in "*_~`[(" && !context.inFence(text, at)) {
+            val right = when (left) { '[' -> ']'; '(' -> ')'; else -> left }
+            if (text.getOrNull(at) == right && (left != '(' || text.getOrNull(at - 2) == ']')) {
+                val double = left in "*_~" && text.getOrNull(at - 2) == left && text.getOrNull(at + 1) == left
+                val width = if (double) 2 else 1
+                if (context.canFormat(text, at - width, at - width)) return InputChange(at - width, at + width, "")
+            }
+        }
         if (erasePairs && left in open && text.getOrNull(at) == close[open.indexOf(left)] &&
             context.canFormat(text, at - 1, at - 1)) return InputChange(at - 1, at + 1, "")
         if ((indent != 0 || markdown) && left.isIndent()) {
@@ -81,13 +90,76 @@ internal class InputRules(private val context: WakeContext) {
 
     private val characters by lazy { BreakIterator.getCharacterInstance(Locale.ROOT) }
 
+    private fun markdownKey(text: CharSequence, a: Int, b: Int, key: Char): InputChange? {
+        val at = minOf(a, b)
+        val end = maxOf(a, b)
+        val left = text.getOrNull(at - 1)
+        val right = text.getOrNull(at)
+        if (left == '\\' || key == ' ' && left != '*' || key == '(' && left != ']') return null
+        if (at != end) {
+            if (key !in "*_~`[" || end - at > 16384 || (at until end).any { text[it] == '\n' } || !context.canFormat(text, at, end)) return null
+            val open = when (key) { '*' -> "**"; '~' -> "~~"; else -> key.toString() }
+            val close = if (key == '[') "]()" else open
+            return InputChange(at, end, open + text.subSequence(at, end) + close, a + open.length, b + open.length)
+        }
+        if (key == ' ') {
+            // A single star at line start may turn into a list, not empty emphasis.
+            if (right != '*' || !text.atEnd(at + 1)) return null
+            var start = at - 1
+            while (start > 0 && text[start - 1] == ' ') start--
+            if (start > 0 && text[start - 1] != '\n' || !context.canFormat(text, start, start)) return null
+            return InputChange(at, at + 1, " ")
+        }
+        if (context.inFence(text, at)) return null
+        if (key == right && key in "*_~`])") {
+            if (key == '~' && at >= 2 && text.regionMatches(at - 2, "~~~~", 0, 4) && text.atEnd(at + 2) &&
+                (at == 2 || text[at - 3] == '\n')) return InputChange(at, at + 2, "~")
+            if (key in "*_" && left == key && text.getOrNull(at - 2) != key && text.atEnd(at + 1) &&
+                !hasOpeningPair(text, at - 1, key) && context.canFormat(text, at, at)) {
+                return InputChange(at, at, "$key$key", at + 1)
+            }
+            // Re-typing a closer moves the caret across it without adding a second copy.
+            return InputChange(at, at, "", at + 1)
+        }
+        if (!text.atEnd(at) && right?.isWhitespace() != true && right !in listOf('。', '，', '！', '？', '”', '）')) return null
+        if (key == ']' || key == ')' || key == '_' && left?.isAsciiIdentifier() == true) return null
+        if (key == '*' && left?.isDigit() == true) return null
+        if (key == '`' && left == '`') return null // after skipping the second tick, the third starts a fence
+        if (key == '~' && (left != '~' || text.getOrNull(at - 2) == '~')) return null
+        if (!context.canFormat(text, at, at)) return null
+        val closing = when (key) { '[' -> "]"; '(' -> ")"; '~' -> "~~"; else -> key.toString() }
+        return InputChange(at, at, "$key$closing", at + 1)
+    }
+
+    private fun Char.isAsciiIdentifier() = this in 'a'..'z' || this in 'A'..'Z' || this in '0'..'9'
+
+    private fun hasOpeningPair(text: CharSequence, before: Int, key: Char): Boolean {
+        var i = before - 1
+        var odd = false
+        while (i > 0 && text[i] != '\n') {
+            if (text[i] == key && text[i - 1] == key) { odd = !odd; i-- }
+            i--
+        }
+        return odd
+    }
+
     private fun enter(text: CharSequence, at: Int): InputChange? {
         var start = at
         while (start > 0 && text[start - 1] != '\n') start--
         var content = start
         while (content < at && text[content].isIndent()) content++
         val leading = text.subSequence(start, content).toString()
-        val code = context.inFence(text, at) || leading.startsWith('\t') || leading.startsWith("    ") ||
+        val fenced = context.inFence(text, at)
+        if (markdown && pairs && !fenced && leading.length <= 3 && '\t' !in leading && at == text.length && at - content >= 3 &&
+            text[content] in "`~") {
+            var run = content
+            while (run < at && text[run] == text[content]) run++
+            if (run - content in 3..32 && (run until at).none { text[it] == '`' }) {
+                val closing = text.subSequence(content, run)
+                return InputChange(at, at, "\n$leading\n$leading$closing", at + 1 + leading.length)
+            }
+        }
+        val code = fenced || leading.startsWith('\t') || leading.startsWith("    ") ||
             text.regionMatches(content, "```", 0, 3) || text.regionMatches(content, "~~~", 0, 3)
         if (code) return if (markdown && leading.isNotEmpty()) InputChange(at, at, "\n$leading") else null
         if (!context.canFormat(text, at, at)) return null

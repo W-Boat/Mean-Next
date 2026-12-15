@@ -37,6 +37,25 @@ class InputRulesTest {
         assertEquals("- 一\n- ", enter("- 一", Preferences(autoList = true), false))
     }
 
+    @Test fun markdownPairsAreLocalAndDoNotChangeLiteralOrExistingCode() {
+        val rules = InputRules(WakeContext()).apply { configure(Preferences(), true) }
+        assertEquals(InputChange(0, 2, "**山水**", 4, 2), rules.type("山水", 2, 0, '*'))
+        assertEquals(InputChange(0, 2, "[山水]()", 1, 3), rules.type("山水", 0, 2, '['))
+        assertEquals(InputChange(0, 4, ""), rules.erase("****", 2))
+        assertEquals(InputChange(0, 2, ""), rules.erase("``", 1))
+        assertEquals("```kt\n\n```", enter("```kt"))
+        assertEquals("~~~\n\n~~~", enter("~~~"))
+        assertEquals("```\n\n```", enter("```\n```", at = 3))
+        assertEquals("```\n", enter("```", md = false))
+        assertEquals("```\n", enter("```", Preferences(pairs = false)))
+        for (s in listOf("https://example.org", "`code", "\\", "3", "```\n里面")) {
+            val local = InputRules(WakeContext()).apply { configure(Preferences(), true) }
+            assertNull(local.type(s, s.length, s.length, '*'))
+        }
+        rules.configure(Preferences(), false)
+        assertNull(rules.type("", 0, 0, '*'))
+    }
+
     @Test fun punctuationRespectsDialogueIndentAndContext() {
         val p = Preferences(indent = 2, comma = 1, blankLine = true, exitQuotes = true)
         assertEquals("她说：“好。”\n\n　　", enter("她说：“好，”", p, at = 6))
@@ -96,6 +115,21 @@ class PaperInputTest {
         assertEquals(2 to 0, undo.start to undo.end)
         assertEquals("山水", m.snapshot())
         assertFalse(m.canUndo)
+    }
+
+    @Test fun inlineMarkdownTypingTraversesClosersAndPreservesComposingText() {
+        val view = editor()
+        val input = checkNotNull(view.onCreateInputConnection(EditorInfo()))
+        fun type(chars: String) = chars.forEach { input.commitText(it.toString(), 1) }
+        type("**")
+        assertEquals("****", view.text.toString()); assertEquals(2, view.selectionStart)
+        input.setComposingText("chun", 1); input.commitText("春", 1); type("**")
+        assertEquals("**春**", view.text.toString()); assertEquals(5, view.selectionStart)
+        type("\n* "); assertEquals("**春**\n* ", view.text.toString())
+        view.load("", 0, 0); type("[纸](url)")
+        assertEquals("[纸](url)", view.text.toString()); assertEquals(8, view.selectionStart)
+        view.load("", 0, 0); type("```kt\n")
+        assertEquals("```kt\n\n```", view.text.toString()); assertEquals(6, view.selectionStart)
     }
 
     @Test fun bothImeDeleteUnitsAndPhysicalBackspaceDeleteWholeGraphemes() {

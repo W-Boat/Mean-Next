@@ -15,7 +15,7 @@ internal class Markdown {
 
     fun clear() = cache.clear()
 
-    fun parse(source: String, prefix: FenceState = FenceState(), cursor: Int = -1): List<Mark> {
+    fun parse(source: String, prefix: FenceState = FenceState(), cursor: Int = -1, anchor: Int = cursor): List<Mark> {
         val result = ArrayList<Mark>()
         val state = prefix.copy()
         val lines = source.split('\n')
@@ -25,14 +25,14 @@ internal class Markdown {
             val line = raw.removeSuffix("\r")
             val end = offset + raw.length
             val next = if (index < lines.lastIndex) end + 1 else end
-            val active = cursor in offset..end
+            val active = cursor in offset until end || anchor != cursor && minOf(cursor, anchor) < end && maxOf(cursor, anchor) >= offset
             val whole = state.atLineStart
             val code = state.inside
             for (c in line) state.accept(c)
             val boundary = state.finishLine()
             if (code || boundary) {
                 if (next > offset) result += Mark(offset, next, Kind.BLOCK)
-                if (boundary && !active && end > offset) result += Mark(offset, end, Kind.SYNTAX)
+                if (boundary && !active && cursor != end && end > offset) result += Mark(offset, end, Kind.SYNTAX)
                 table = false
             } else if (line.isNotBlank()) {
                 val pipes = '|' in line
@@ -40,9 +40,16 @@ internal class Markdown {
                 table = whole && pipes && (table || header || line.isTableDivider() ||
                     line.trim().let { it.length > 1 && it.first() == '|' && it.last() == '|' })
                 val marks = if (whole) cached(Row(line, table, header)) else RowParser(line).inline(0)
+                val task = marks.firstOrNull { it.kind == Kind.TASK }
                 for (mark in marks) {
                     if (active && mark.kind == Kind.SYNTAX) continue
-                    result += mark.copy(start = mark.start + offset, end = mark.end + offset)
+                    val style = if (mark.kind != Kind.LIST || active) mark.value else when {
+                        task != null -> TASK_BOX + task.value
+                        marks.any { it.kind == Kind.SYNTAX && it.value == BULLET } -> BULLET
+                        else -> mark.value
+                    }
+                    result += mark.copy(start = mark.start + offset, end = mark.end + offset, value = style)
+                    if (!active && mark.kind == Kind.TASK) result += Mark(mark.start + offset, mark.end + offset, Kind.SYNTAX)
                 }
             } else table = false
             offset = next
@@ -55,6 +62,10 @@ internal class Markdown {
         RowParser(row.source).parse(row.table, row.header)
     }
 }
+
+internal const val BULLET = 10
+internal const val TASK_BOX = 11
+internal const val KEEP_MARKER = 13
 
 internal fun String.isTableDivider(): Boolean {
     if ('|' !in this || '-' !in this) return false
@@ -84,7 +95,7 @@ internal class RowParser(private val line: String) {
             var depth = 0
             while (i < end && line[i] == '>') {
                 depth++
-                add(Kind.SYNTAX, i, i + 1)
+                add(Kind.SYNTAX, i, skipSpace(i + 1))
                 i = skipSpace(i + 1)
             }
             add(Kind.QUOTE, 0, end, depth.coerceAtMost(3))
@@ -102,7 +113,7 @@ internal class RowParser(private val line: String) {
             for (p in i until end) {
                 if (line[p] != '|' || line.getOrNull(p - 1) == '\\') continue
                 if (shaded) add(Kind.CELL, cell, p)
-                add(Kind.SYNTAX, p, p + 1)
+                add(Kind.SYNTAX, p, p + 1, KEEP_MARKER)
                 cell = p + 1
                 shaded = !shaded
             }
@@ -112,7 +123,11 @@ internal class RowParser(private val line: String) {
             while (j < end && line[j] == '#') j++
             if (j - i <= 6 && (j == end || line[j].isWhitespace())) {
                 add(Kind.HEADING, i, end, j - i)
-                add(Kind.SYNTAX, i, j)
+                add(Kind.SYNTAX, i, skipSpace(j))
+                val last = line.indexOfLast { !it.isWhitespace() } + 1
+                var tail = last
+                while (tail > j && line[tail - 1] == '#') tail--
+                if (tail in (skipSpace(j) + 1) until last && line[tail - 1].isWhitespace()) add(Kind.SYNTAX, tail - 1, last)
                 i = skipSpace(j)
             }
         } else {
@@ -130,7 +145,8 @@ internal class RowParser(private val line: String) {
                 val task = content + 2 < end && line[content] == '[' && line[content + 1] in " xX" &&
                     line[content + 2] == ']' && (content + 3 == end || line[content + 3].isWhitespace())
                 add(Kind.LIST, 0, end, if (task) 5 else (j - i + 2).coerceAtMost(6))
-                add(Kind.SYNTAX, i, j + 1)
+                if (ordered && !task) add(Kind.SYNTAX, i, j + 1, KEEP_MARKER)
+                else add(Kind.SYNTAX, i, j + 1, BULLET)
                 add(Kind.BOLD, i, if (ordered) j else j + 1)
                 i = content
                 if (task) {

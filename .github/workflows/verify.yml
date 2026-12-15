@@ -36,8 +36,10 @@ jobs:
           set -euo pipefail
           cd app/build/reports/mean-next
           test -s interaction.html
-          google-chrome --headless --disable-gpu --disable-background-networking --disable-dev-shm-usage --user-data-dir="$RUNNER_TEMP/mean-card" --window-size=390,420 --virtual-time-budget=2500 --screenshot=79-html-play.png --dump-dom "file://$PWD/interaction.html" > "$RUNNER_TEMP/card-dom.html"
+          flags=(--headless --disable-gpu --disable-background-networking --disable-dev-shm-usage --user-data-dir="$RUNNER_TEMP/mean-card" --window-size=390,420 --virtual-time-budget=2500)
+          google-chrome "${flags[@]}" --dump-dom "file://$PWD/interaction.html" > "$RUNNER_TEMP/card-dom.html"
           grep -q '<title>PASS-OPAQUE-INTERACTION</title>' "$RUNNER_TEMP/card-dom.html"
+          google-chrome "${flags[@]}" --screenshot=79-html-play.png "file://$PWD/interaction.html"
       - name: 测试异常时检查设置类的方法签名
         if: failure()
         run: |
@@ -64,6 +66,7 @@ jobs:
             67-answer-line 68-card-night 69-card-entry
             70-motion-start 71-motion-rising 72-motion-rest
             73-tools-hidden 74-tools-moving 75-tools-open 76-html-entry 77-choice 78-slider 79-html-play
+            80-markdown-folded 81-markdown-source 82-markdown-complete
           )
           printf 'scene\tcreated_utc\tcommit\trun\tattempt\tsha256\n' > provenance.tsv
           for name in "${scenes[@]}"; do
@@ -89,6 +92,7 @@ jobs:
             '70-motion-start 71-motion-rising' '71-motion-rising 72-motion-rest'
             '73-tools-hidden 74-tools-moving' '74-tools-moving 75-tools-open'
             '69-card-entry 76-html-entry' '77-choice 78-slider'
+            '80-markdown-folded 81-markdown-source' '81-markdown-source 82-markdown-complete'
           )
           for pair in "${transitions[@]}"; do
             read -r before after <<< "$pair"
