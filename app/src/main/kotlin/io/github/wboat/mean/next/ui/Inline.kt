@@ -89,17 +89,19 @@ import kotlin.math.roundToInt
         var historyHeight by remember { mutableIntStateOf(0) }
         // Keep the previous line in sight without following every arriving token or stealing a manual scroll.
         val peek = with(LocalDensity.current) {
-            minOf(if (short) 28.dp else 48.dp, (maxHeight - 92.dp).coerceAtLeast(0.dp)).roundToPx()
+            val lastCard = q.history.lastOrNull()?.folded == true
+            minOf(if (short) 28.dp else if (lastCard) 110.dp else 48.dp, (maxHeight - 92.dp).coerceAtLeast(0.dp)).roundToPx()
         }
         LaunchedEffect(historyHeight, q.running || q.complete, short) {
             scroll.scrollTo((historyHeight - peek).coerceAtLeast(0))
         }
         Column(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(scroll)) {
-                if (q.thread.isNotEmpty() && !q.stale) {
+                if (q.history.isNotEmpty() && !q.stale) {
                     Column(Modifier.fillMaxWidth().onSizeChanged { historyHeight = it.height }) {
-                        q.thread.forEachIndexed { index, text ->
-                            key(index, text) {
+                        q.history.forEachIndexed { index, turn ->
+                            val text = turn.readable
+                            key(index, turn) {
                                 fun act(action: () -> Unit) {
                                     if (closing || s.blocked || s.question !== q || q.running ||
                                         q.thread.getOrNull(index) != text || draft.field?.ready() == false) return
@@ -107,10 +109,12 @@ import kotlin.math.roundToInt
                                     action()
                                 }
                                 val saveLabel = stringResource(if (index == 0 && q.originalRewrite) R.string.inline_replace else R.string.inline_write)
-                                val prompt = q.history[index].prompt
+                                val prompt = turn.prompt
                                 if (prompt.isNotBlank()) Text(prompt, Modifier.testTag("thread-prompt-$index").padding(vertical = 5.dp),
                                     style = body, color = MaterialTheme.colorScheme.onSurface)
-                                AnswerLine(text, body, motion, stringResource(R.string.inline_resume), saveLabel, stringResource(R.string.inline_discard),
+                                if (turn.folded) TurnTile(turn, index, !closing && !q.running && !s.blocked && !q.preediting) {
+                                    act { q.viewing = index }
+                                } else AnswerLine(text, body, motion, stringResource(R.string.inline_resume), saveLabel, stringResource(R.string.inline_discard),
                                     tag = "thread-answer-$index",
                                     enabled = !closing && !q.running && !s.blocked,
                                     follow = { act { s.resumeTurn(q, index) } },
@@ -226,15 +230,6 @@ import kotlin.math.roundToInt
     Column(Modifier.fillMaxWidth()) {
         val available = !closing && !s.blocked && !s.connecting
         val summary = requestSummary(s, q)
-        if (q.docked && !s.expanded) {
-            ChoiceStrip(cardFormats, q.style) { format ->
-                if (available && s.question === q && !q.running && !q.complete && !q.preediting && draft.ready()) {
-                    s.pauseChat(q)
-                    q.style = format
-                    q.error = ""
-                }
-            }
-        }
         // Reposition the same AndroidView on resize so preedit, selection and the input connection survive.
         Layout(content = {
             InstructionField(s, q, draft, ::submit, onLiteral, Modifier.fillMaxWidth(), short)
@@ -267,6 +262,7 @@ import kotlin.math.roundToInt
             }
         }
         if (q.error.isNotBlank() && !(q.quick && connect && q.error == summary)) InlineNote(q.error, error = true)
+        else if (q.docked && !q.continuous && !s.expanded && !short && q.style == "自动") InlineNote("AI 会根据问题选择文字、清单或互动页面。")
         else if (q.docked && !s.expanded && !short && q.style == "HTML") InlineNote("卡内运行互动页面。写入和追问只用静态文字。")
         else if (q.docked && !s.expanded && !short && q.style == "A2UI") InlineNote("可生成分栏、清单、选项、滑杆或问答。操作留在本机。")
         val scopeLabel = stringResource(if (s.expanded) R.string.inline_scope_hide else R.string.inline_scope)

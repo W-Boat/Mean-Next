@@ -16,11 +16,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import io.github.wboat.mean.next.ai.HtmlCard
+import io.github.wboat.mean.next.ai.CardResources
 import java.io.ByteArrayInputStream
 
 /** The only executable content is in an opaque sandboxed srcdoc. No JS bridge or host data. */
 @SuppressLint("SetJavaScriptEnabled")
-private fun viewer(context: Context, card: HtmlCard, failed: () -> Unit) = WebView(context).apply {
+private fun viewer(context: Context, card: HtmlCard, network: Boolean, failed: () -> Unit) = WebView(context).apply {
     isSaveEnabled = false
     importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
     importantForContentCapture = View.IMPORTANT_FOR_CONTENT_CAPTURE_NO_EXCLUDE_DESCENDANTS
@@ -28,8 +29,8 @@ private fun viewer(context: Context, card: HtmlCard, failed: () -> Unit) = WebVi
     settings.apply {
         allowFileAccess = false
         allowContentAccess = false
-        blockNetworkLoads = true
-        blockNetworkImage = true
+        blockNetworkLoads = !network
+        blockNetworkImage = !network
         domStorageEnabled = false
         cacheMode = WebSettings.LOAD_NO_CACHE
         mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
@@ -42,9 +43,21 @@ private fun viewer(context: Context, card: HtmlCard, failed: () -> Unit) = WebVi
     setDownloadListener { _, _, _, _, _ -> }
     webViewClient = object : WebViewClient() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
-        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
-            if (request.url.scheme == "data" || request.url.toString() == "about:srcdoc") null
-            else WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
+            if (request.url.scheme == "data" || request.url.toString() == "about:srcdoc") return null
+            if (network && !request.isForMainFrame && request.method == "GET" && request.url.scheme == "https") {
+                try {
+                    val resource = CardResources.load(request.url.toString())
+                    if (resource != null) {
+                        val body = resource.body
+                        val mime = body.contentType()?.toString()?.substringBefore(';') ?: "application/octet-stream"
+                        return WebResourceResponse(mime, body.contentType()?.charset()?.name(), 200, "OK",
+                            mapOf("Access-Control-Allow-Origin" to "*", "Cache-Control" to "no-store"), body.byteStream())
+                    }
+                } catch (_: Exception) { /* A missing resource must not discard the whole page. */ }
+            }
+            return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+        }
         override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
             failed()
             return true
@@ -60,7 +73,7 @@ private fun viewer(context: Context, card: HtmlCard, failed: () -> Unit) = WebVi
     loadData(android.util.Base64.encodeToString(card.page.toByteArray(), android.util.Base64.NO_WRAP), "text/html", "base64")
 }
 
-@Composable internal fun InteractiveHtml(card: HtmlCard, visible: Boolean, modifier: Modifier, onError: () -> Unit) {
+@Composable internal fun InteractiveHtml(card: HtmlCard, visible: Boolean, network: Boolean, modifier: Modifier, onError: () -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val failed by rememberUpdatedState(onError)
     var mounted by remember(card) { mutableStateOf(visible) }
@@ -73,11 +86,11 @@ private fun viewer(context: Context, card: HtmlCard, failed: () -> Unit) = WebVi
         onDispose { lifecycle.removeObserver(observer) }
     }
     val active = visible && foreground
-    key(card) {
+    key(card, network) {
     AndroidView(factory = { context ->
         FrameLayout(context).apply {
             try {
-                addView(viewer(context, card) {
+                addView(viewer(context, card, network && card.external) {
                     val view = getChildAt(0) as? WebView
                     removeAllViews()
                     view?.destroy()

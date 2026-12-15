@@ -27,9 +27,27 @@ class HtmlCardTest {
         }
     }
 
+    @Test fun allowsCompletePagesAndPublicStaticResourcesButRejectsBrokenDocuments() {
+        val page = """<!doctype html><html lang="zh"><head><title>星空</title><link rel="stylesheet" href="https://example.org/main.css"><script src="https://example.org/chart.js"></script></head><body><canvas></canvas><img src="https://example.org/sky.jpg"><a href="#top">返回</a></body></html>"""
+        val card = htmlDocument(page)
+        assertTrue(card.external && card.page.contains("chart.js") && card.page.contains("sky.jpg"))
+        assertTrue(card.page.contains("connect-src 'none'"))
+        assertNotNull(parseHtmlCard("```html\n$page\n```"))
+        assertNotNull(parseHtmlCard("<main><canvas></canvas></main><script>let x=2;</script>"))
+        assertNull(parseHtmlCard(page.substringBefore("</body>")))
+        assertNull(parseHtmlCard("<h1>标题</h1><script>let x='<b>'"))
+        assertNull(parseHtmlCard("<main><h1>标题</h1>"))
+        assertNotNull(assetUrl("https://example.org/a.js"))
+        for (url in listOf("http://example.org", "https://localhost/", "https://a:b@example.org/", "file:///a")) assertNull(assetUrl(url))
+        for (literal in listOf("127.0.0.1", "192.168.0.1", "::1", "169.254.169.254", "fc00::1")) {
+            assertFalse(publicAssetAddress(java.net.InetAddress.getByName(literal)))
+        }
+        assertTrue(publicAssetAddress(java.net.InetAddress.getByName("8.8.8.8")))
+    }
+
     @Test fun rejectsExternalEmbeddingCredentialsAndExcessiveMarkup() {
-        for (item in listOf("<script src='https://example.org'></script>", "<iframe></iframe>", "<base href='file:///'>",
-            "<input type=password>", "<img src='content://a'>", "<a href='intent:go'>a</a>", "<meta http-equiv=refresh>", "<i></i>".repeat(1100))) {
+        for (item in listOf("<iframe></iframe>", "<base href='file:///'>",
+            "<input type=password>", "<img src='content://a'>", "<a href='intent:go'>a</a>", "<meta http-equiv=refresh>", "<i></i>".repeat(4100))) {
             assertNull(parseHtmlCard("<h1>卡片</h1>$item"))
         }
         assertNull(parseHtmlCard("<script>alert(1)</script>"))

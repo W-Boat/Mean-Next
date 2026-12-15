@@ -167,6 +167,7 @@ internal suspend fun readWriterStream(input: InputStream, emit: suspend (String)
             if (text.isNotEmpty()) emit(text)
         }
         if (choice.isNull("finish_reason")) return false
+        if (choice.opt("finish_reason") == "length") throw WriterFailure("模型达到输出上限，回答已截断。请精简要求或提高模型的输出上限后重试。")
         if (choice.opt("finish_reason") != "stop") throw WriterFailure("服务未能完整返回正文。")
         return true
     }

@@ -129,8 +129,7 @@ private class PressNode(
                 val target = if (down) 1f else 0f
                 animation?.cancel()
                 if (!motion) pressure.snapTo(target) else animation = launch {
-                    // A quick tap in a scrolling row can dispatch both events in the same frame.
-                    if (event is PressInteraction.Release && pressure.value < .5f) pressure.snapTo(.5f)
+                    // Scrolling rows may dispatch press and release together. Never replay the press on release.
                     pressure.animateTo(target, tween(if (down) 72 else 145, easing = Settle))
                 }
             }

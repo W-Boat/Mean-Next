@@ -92,10 +92,40 @@ class ConversationTest {
         assertTrue(q.complete); assertNotNull(q.html); assertEquals("猜谜", q.chosen); assertEquals(1, q.cardStep)
         s.follow(q)
         val next = s.current()
-        assertEquals("HTML", next.style); assertEquals("猜谜", next.parent)
+        assertEquals("自动", next.style); assertEquals("猜谜", next.parent)
+        assertSame(q.html, next.history.single().card?.html)
         next.input = "再来"; s.send(next); advance(20); s.stop(next); advance(160)
         assertEquals("猜谜", requests.last()[2]); assertNull(next.html); assertEquals("", next.answer)
         assertEquals(author, s.book!!.snapshot())
+    }
+
+    @Test fun modelSelectsEachTurnInOneStreamAndBrokenHtmlNeverMounts() {
+        notebook.setPreferences(prefs)
+        val s = Studio(RuntimeEnvironment.getApplication(), notebook) { selected, input, parent, notes ->
+            requests += listOf(selected, input, parent, notes)
+            kotlinx.coroutines.flow.flow {
+                when (requests.size) {
+                    1 -> {
+                        emit("[[HT"); kotlinx.coroutines.delay(80); emit("ML]]我会做一张猜谜卡。\n")
+                        kotlinx.coroutines.delay(80); emit("<!doctype html><html><body><h1>猜谜</h1>")
+                        kotlinx.coroutines.delay(80); emit("<button>揭晓</button></body></html>")
+                    }
+                    2 -> emit("可以把答案留到最后。")
+                    3 -> emit("[[HTML]]再做一张。\n<html><body><h1>未结束</h1>")
+                }
+            }
+        }
+        await { !s.blocked }; s.foreground(true); s.openCard()
+        val q = s.current(); assertEquals("自动", q.style); q.input = "猜谜"; s.send(q); advance(25)
+        assertEquals("", q.answer); assertNull(q.html); advance(80)
+        assertEquals("我会做一张猜谜卡。", q.card.intro); assertFalse(q.receivingCard); advance(80)
+        assertTrue(q.receivingCard); assertEquals("", q.answer); assertNull(q.html)
+        await { !q.running }; assertEquals(1, q.cardStep); assertNotNull(q.html); assertEquals(1, requests.size)
+        s.follow(q); val second = s.current(); second.input = "为什么"; s.send(second); await { !second.running }
+        assertEquals("猜谜", requests.last()[2]); assertEquals("可以把答案留到最后。", second.answer); assertNull(second.html)
+        s.follow(second); val third = s.current(); third.input = "下一题"; s.send(third); await { !third.running }
+        assertEquals(3, requests.size); assertTrue(third.error.contains("完整")); assertNull(third.html)
+        assertFalse(third.complete); assertEquals("", third.answer); assertSame(q.html, third.history.first().card?.html)
     }
 
     @Test fun hashIsOneExplicitRequestWithNoAmbientMemoryOrMutation() {

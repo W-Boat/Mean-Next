@@ -159,6 +159,7 @@
     <string name="inline_rhetorical">反问</string>
     <string name="inline_options">备选</string>
     <string name="inline_expand">长回答</string>
+    <string name="inline_auto_format">自动</string>
     <string name="inline_surface">A2UI</string>
     <string name="inline_html">HTML</string>
     <string name="inline_new_line">换行</string>

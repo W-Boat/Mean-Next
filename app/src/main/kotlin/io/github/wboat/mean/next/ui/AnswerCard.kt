@@ -53,10 +53,10 @@ internal fun cardSpace(available: Dp): Dp {
     return (available - reserve).coerceAtLeast(48.dp)
 }
 
-private fun Density.stopHeight(step: Int, room: Dp): Float {
+private fun Density.stopHeight(step: Int, room: Dp, rich: Boolean = false): Float {
     val height = when (step) {
         0 -> 48.dp
-        1 -> 72.dp
+        1 -> if (rich) (132.dp * fontScale.coerceIn(1f, 1.35f)) else 72.dp
         2 -> (room * .39f).coerceAtLeast(188.dp)
         3 -> (room * (if (fontScale > 1.3f) .67f else .61f)).coerceAtLeast(188.dp)
         else -> room
@@ -74,14 +74,21 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
 
 /** The handle owns resizing. Text selection, the checklist and body scroll keep their own gestures. */
 @Composable internal fun AnswerCard(s: Studio, q: Question, room: Dp, liveRoom: Density.() -> Dp, adopt: () -> Unit,
+                                   adoptTurn: (Int) -> Unit,
                                    conversation: @Composable (Modifier) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = LocalMotion.current
     val density = LocalDensity.current
-    val steps = remember(density, room) { List(5) { density.stopHeight(it, room) } }
+    val rich = q.card.structured || q.building != null
+    val steps = remember(density, room, rich) { List(5) { density.stopHeight(it, room, rich) } }
     val step = q.cardStep
     var reviewing by remember(q) { mutableStateOf(false) }
     val active = !s.blocked && !q.preediting && s.question === q && !q.stale
+    val past = q.history.getOrNull(q.viewing)
+    if (past != null) {
+        PastCard(s, q, past, room, active, adoptTurn)
+        return
+    }
     val scroll = remember(q) { ScrollState(q.cardScroll) }
     DisposableEffect(q) { onDispose { q.cardScroll = scroll.value } }
     // Rebase immediately when the viewport changes. Drag samples only invalidate measurement.
@@ -109,7 +116,7 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
     var failed by remember(html) { mutableStateOf(false) }
     val web = html != null && !reading && !reviewing && !failed
     val caption = when {
-        q.style == "HTML" -> if (reading || failed) "HTML · 文字" else "HTML · 互动"
+        html != null || q.style == "HTML" -> if (reading || failed) "HTML · 文字" else "HTML · 互动"
         q.style == "A2UI" || surface != null -> "A2UI · 互动"
         q.continuous -> "追问 · 第 ${q.history.size + 1} 轮"
         q.style == "展开" -> stringResource(R.string.inline_expand)
@@ -128,7 +135,7 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
     val done = surface?.items?.count { it.kind == "check" && it.checked } ?: 0
     Column(Modifier.fillMaxWidth().layout { child, bounds ->
         // Follow the current IME frame in measure, without launching another spring or tween.
-        val correction = stopHeight(step, liveRoom()) - steps[step]
+        val correction = stopHeight(step, liveRoom(), rich) - steps[step]
         val px = (height() + correction).roundToInt().coerceIn(bounds.minHeight, bounds.maxHeight)
         val card = child.measure(bounds.copy(minHeight = px, maxHeight = px))
         layout(card.width, px) { card.placeRelative(0, 0) }
@@ -136,7 +143,7 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
         .paperCard(step == 0)
         .semantics { paneTitle = caption }) {
         val label = if (small) "展开回答" else "收起回答"
-        Box(Modifier.fillMaxWidth().height(if (step == 1) 72.dp else 57.dp)
+        Box(Modifier.fillMaxWidth().height(if (step == 1 && !rich) 72.dp else 57.dp)
             .pointerInput(position, step, active) {
                 if (!active) return@pointerInput
                 var start = 0f
@@ -160,7 +167,7 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                 } finally { if (dragging) finish() }
             }) {
             if (step == 0) Box(Modifier.fillMaxSize().testTag("card-edge").semantics { contentDescription = label }
-                .clickable(enabled = active, role = Role.Button) { snap(3) }, contentAlignment = Alignment.Center) {
+                .clickable(enabled = active, role = Role.Button) { snap(if (rich) 4 else 3) }, contentAlignment = Alignment.Center) {
                 Box(Modifier.fillMaxWidth(.46f).height(3.dp).background(colors.primary.copy(.48f), CircleShape))
             } else {
             Box(Modifier.align(Alignment.TopCenter).padding(top = 9.dp).size(38.dp, 3.dp)
@@ -170,12 +177,13 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                 Row(Modifier.weight(1f).fillMaxHeight().testTag("card-handle").semantics {
                     customActions = listOf(CustomAccessibilityAction("向上展开") { snap(step + 1); active },
                         CustomAccessibilityAction("向下收起") { snap(step - 1); active })
-                }.clickable(enabled = active, role = Role.Button, onClickLabel = label) { snap(if (small) 3 else 1) },
+                }.clickable(enabled = active, role = Role.Button, onClickLabel = label) { snap(if (!small) 1 else if (rich) 4 else 3) },
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(2.dp, 15.dp).background(colors.primary, CircleShape))
                     Spacer(Modifier.width(9.dp))
                     Text(when {
                         q.running -> "正在回答…"
+                        step == 1 && rich -> q.card.intro.ifBlank { q.input }.ifBlank { caption }
                         step == 1 -> q.answer.substringBefore('\n').ifBlank { q.input }.ifBlank { caption }
                         reviewing -> "回看与反馈"
                         checks > 0 -> "$caption　$done / $checks"
@@ -188,18 +196,23 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                         Modifier.testTag("html-mode"), enabled = active) { reading = !reading }
                 }
                 CardIcon(if (step == 4) Mark.HALF else Mark.PREVIOUS,
-                    if (step == 4) "收至半屏" else "向上展开", active) { snap(if (step == 4 || small) 3 else 4) }
+                    if (step == 4) "收至半屏" else "向上展开", active) { snap(if (step == 4 || small && !rich) 3 else 4) }
                 CardIcon(Mark.CLOSE, "关闭回答", active) { s.dismissQuestion() }
             }
             }
         }
-        if (small && motion && step < 2 && q.answer.isNotBlank()) {
+        if (step == 1 && q.complete && rich) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { TurnTile(q.currentTurn(), -1, active) { snap(4) } }
+                if (s.sensing) InlineAction("追问", Modifier.testTag("card-follow"), enabled = active, mark = Mark.FOLLOW) { s.follow(q) }
+            }
+        } else if (!rich && small && motion && step < 2 && q.answer.isNotBlank()) {
             // A clipped excerpt fills the receding sheet. No controls or input connection linger.
             val visible by remember(position, height) { derivedStateOf { height() > with(density) { 85.dp.toPx() } } }
             if (visible) Text(q.answer.take(320), Modifier.clearAndSetSemantics { }.padding(horizontal = 17.dp),
                 fontSize = 16.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant, maxLines = 8)
         }
-        if (html != null) InteractiveHtml(html, web && !small, Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp)) { failed = true }
+        if (html != null) InteractiveHtml(html, web && !small, s.cardNetwork, Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp)) { failed = true }
         if (!small) {
             if (!q.complete && !q.running || q.options.isNotEmpty()) {
                 conversation(Modifier.weight(1f).padding(horizontal = 16.dp))
@@ -216,9 +229,14 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                             HorizontalDivider(Modifier.padding(vertical = 10.dp), thickness = .5.dp, color = line)
                             if (previous.prompt.isNotBlank()) Text(previous.prompt, Modifier.testTag("review-prompt-$index").padding(bottom = 5.dp),
                                 fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 24.sp)
-                            Text(previous.answer, fontSize = 15.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant)
+                            if (previous.folded) TurnTile(previous, index, active) { s.pauseChat(q); q.viewing = index }
+                            else Text(previous.answer, fontSize = 15.sp, lineHeight = 25.sp, color = colors.onSurfaceVariant)
                         }
-                    } else if (surface != null) NativeSurface(q, surface, active) { next ->
+                    } else if (q.running && q.building != null) {
+                        if (q.receivingCard) CardSkeleton(q.card.intro, q.building == "HTML")
+                        else Text(q.card.intro.ifBlank { "正在准备…" }, Modifier.testTag("card-intro").padding(vertical = 9.dp),
+                            fontSize = 17.sp, lineHeight = 26.sp)
+                    } else if (surface != null) NativeSurface(q.card, surface, active) { next ->
                         if (!s.blocked && s.question === q && q.surface === surface) { q.surface = next; q.answer = next.plainText }
                     } else {
                         if (failed) InlineNote("互动页面不可用，已显示静态文字。", error = true)

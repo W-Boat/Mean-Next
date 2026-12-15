@@ -194,7 +194,7 @@ class StudioTest {
             return found
         }
 
-        fun touch(label: String, swipeDp: Int = 0, reverse: Boolean = false) {
+        fun touch(label: String, swipeDp: Int = 0, reverse: Boolean = false, settleAfter: Boolean = true) {
             val point = node(label).boundsInRoot.center
             val start = SystemClock.uptimeMillis()
             fun dispatch(action: Int, offset: Float) {
@@ -216,7 +216,7 @@ class StudioTest {
                 elapse(16)
             }
             dispatch(MotionEvent.ACTION_UP, if (reverse) 0f else dx)
-            settle()
+            if (settleAfter) settle()
         }
 
         fun awaitNode(label: String) {
@@ -515,6 +515,8 @@ class StudioTest {
         assertEquals(.5f, keyboardFraction(0, 600, 300, 1f))
         assertEquals(.5f, keyboardFraction(600, 0, 300, 0f))
         assertEquals(1f, keyboardFraction(600, 720, 630, 0f))
+        assertEquals(1f, keyboardFraction(600, 600, 0, 0f))
+        assertEquals(1f, keyboardFraction(0, 0, 600, .2f))
         assertEquals(.4f, keyboardFraction(0, 0, 0, .4f))
         val progress = mutableStateOf(0f)
         render(handwritten(passage, Preferences(toolRows = 2, strip = true)), content = { s ->
@@ -530,6 +532,36 @@ class StudioTest {
             progress.value = .6f; frames(4); assertEquals(mid.top, position().top, 1f)
             progress.value = 0f; frames(4); assertEquals(start.top, position().top, 1f)
             assertSame(paper, native); assertEquals(passage, native.editableText.toString())
+        }
+    }
+
+    @Test fun repeatedQuickInputDoesNotReplayAPressOrShiftNeighbourKeys() {
+        val progress = mutableStateOf(1f)
+        render(handwritten(passage, Preferences(toolRows = 2, strip = true)), content = { s ->
+            MotionFeedback(true) { Writing(s, requireNotNull(s.book), progress) }
+        }) {
+            val paper = native
+            paper.requestFocus(); paper.setSelection(paper.length()); settle()
+            val key = "symbol-《》"
+            val bounds = node(key).boundsInRoot
+            val other = node("symbol-“”").boundsInRoot
+            fun pixels(): IntArray {
+                val image = Bitmap.createBitmap(host.width, host.height, Bitmap.Config.ARGB_8888)
+                host.draw(Canvas(image))
+                val w = bounds.width.toInt(); val h = bounds.height.toInt()
+                return IntArray(w * h).also {
+                    image.getPixels(it, 0, w, bounds.left.toInt(), bounds.top.toInt(), w, h)
+                    image.recycle()
+                }
+            }
+            val before = pixels()
+            repeat(3) { tap ->
+                touch(key, settleAfter = false)
+                repeat(4) { frames(1); assertEquals(bounds, node(key).boundsInRoot); assertEquals(other, node("symbol-“”").boundsInRoot)
+                    assertArrayEquals(before, pixels()) }
+                assertEquals(passage + "《".repeat(tap + 1) + "》".repeat(tap + 1), paper.text.toString())
+                assertSame(paper, native); assertTrue(paper.isFocused)
+            }
         }
     }
 
@@ -1141,9 +1173,13 @@ class StudioTest {
     @Test fun switchCardFormatWithoutLosingDraftAndInteractWithNativePages() {
         render(handwritten(passage, Preferences(motion = false))) {
             touch("open-card"); instruction().editableText.append("把这一场做成分支练习")
-            touch("HTML"); val q = requireNotNull(app.question)
+            val q = requireNotNull(app.question); assertEquals("自动", q.style)
+            touch("inline-scope"); touch("HTML")
             assertEquals("HTML", q.style); draw("76-html-entry")
-            touch("A2UI"); assertEquals("A2UI", q.style); assertEquals("把这一场做成分支练习", instruction().editableText.toString())
+            touch("inline-scope"); touch("A2UI"); assertEquals("A2UI", q.style); assertEquals("把这一场做成分支练习", instruction().editableText.toString())
+            touch("inline-scope"); touch("自动"); touch("inline-scope"); assertEquals("自动", q.style)
+            q.running = true; q.building = "A2UI"; q.card.intro = "我会把这一场做成两页练习，先选行动，再调停顿。"
+            settle(); node("card-intro"); q.receivingCard = true; draw("83-card-building"); node("card-skeleton")
             val raw = """{"surfaceUpdate":{"surfaceId":"s","components":[
                 {"id":"r","component":{"Card":{"child":"tabs"}}},
                 {"id":"tabs","component":{"Tabs":{"tabItems":[{"title":{"literalString":"她的选择"},"child":"choice"},{"title":{"literalString":"叙事节奏"},"child":"controls"}]}}},
@@ -1154,11 +1190,17 @@ class StudioTest {
             ]}}
             {"beginRendering":{"surfaceId":"s","root":"r"}}""".trimIndent()
             val surface = requireNotNull(io.github.wboat.mean.next.ai.parseAnswerSurface(raw))
-            q.surface = surface; q.answer = surface.plainText; q.complete = true
+            q.running = false; q.building = null; q.surface = surface; q.answer = surface.plainText; q.complete = true
+            q.cardStep = 1; draw("84-card-preview"); touch("card-preview"); assertEquals(4, q.cardStep)
             settle(); touch("choice-0-1"); assertEquals("1", q.localFields[0]); draw("77-choice")
             touch("surface-tab-1"); node("slider-2"); draw("78-slider")
             touch("card-fold"); touch("card-handle"); node("slider-2"); touch("surface-tab-0")
             assertEquals("1", q.localFields[0]); assertNull(q.worker); assertEquals(passage, native.editableText.toString())
+            touch("card-follow"); instruction().editableText.append("这段再短一点")
+            draw("85-card-thread"); touch("thread-answer-0"); node("past-card"); node("choice-0-1")
+            touch("surface-tab-1"); node("slider-2"); draw("86-card-reopened"); touch("past-close")
+            assertEquals("这段再短一点", instruction().editableText.toString()); assertEquals("1", q.localFields[0])
+            assertEquals(passage, native.editableText.toString()); assertNull(app.question?.worker)
         }
     }
 

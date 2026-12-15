@@ -4,6 +4,10 @@ import android.widget.Toast
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -110,17 +114,27 @@ internal class ToolButtons(
     }
     val tint = when {
         !active -> colors.onSurface.copy(.34f)
-        item.symbol && item.label in s.suggestions -> colors.primary
+        item.symbol && !pinned && item.label in s.suggestions -> colors.primary
         item.command == Command.DELETE -> colors.error
         joystick && extend -> colors.primary
         else -> colors.onSurface
     }
-    Box(modifier.clip(RoundedCornerShape(10.dp)).testTag(tag)
+    val source = remember { MutableInteractionSource() }
+    val feedback = if (compact) {
+        val held = source.collectIsPressedAsState()
+        val focused = source.collectIsFocusedAsState()
+        Modifier.drawBehind {
+            if (focused.value) drawRect(colors.secondaryContainer)
+            else if (held.value) drawRect(colors.onSurface.copy(alpha = .055f))
+        }
+    } else Modifier
+    Box(modifier.clip(RoundedCornerShape(10.dp)).then(feedback).testTag(tag)
         .semantics {
             contentDescription = title
             stateDescription = pinState
             if (!active) disabled()
-        }.combinedClickable(enabled = !s.blocked, role = Role.Button, onLongClickLabel = pinAction,
+        }.combinedClickable(interactionSource = source, indication = if (compact) null else LocalIndication.current,
+            enabled = !s.blocked, role = Role.Button, onLongClickLabel = pinAction,
             onLongClick = { pin(item) }, onClick = { use(item) })
         .then(if (joystick && active) Modifier.cursorDrag(host, extend) else Modifier)
         .padding(horizontal = 3.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {

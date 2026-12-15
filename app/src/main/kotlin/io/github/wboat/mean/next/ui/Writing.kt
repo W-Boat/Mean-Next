@@ -168,6 +168,7 @@ private class PaperHost {
     BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
         if (s.blocked || current()?.composing == true || s.connecting || desk.isNotEmpty()) false
         else if (!inline && s.toolShortcut?.invoke(e) == true) true
+        else if (q != null && q.viewing >= 0) false
         else if (!e.isAltPressed || e.type != KeyEventType.KeyDown) false
         else when {
             e.key == Key.J && !inline -> { ask(false); true }
@@ -399,7 +400,7 @@ private class PaperHost {
                 if (docked && q != null) key(q) {
                     AnswerCard(s, q, cardSpace(room), {
                         cardSpace(available - (imeInsets.getBottom(this) - bars.getBottom(this)).coerceAtLeast(0).toDp())
-                    }, { adopt(q) }) { modifier ->
+                    }, { adopt(q) }, { adopt(q, it) }) { modifier ->
                         Inline(s, q, { adopt(q) }, { commit { s.keep(q, true) } },
                             { commit { s.keep(q, false) } }, modifier, onSaveTurn = { adopt(q, it) })
                     }

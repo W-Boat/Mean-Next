@@ -163,9 +163,9 @@ internal fun requestSummary(s: Studio, q: Question): String {
 // Values to the left are request protocol keys, independent of the locale of the visible label.
 private val kinds = mapOf("讨论" to R.string.inline_discussion, "续写" to R.string.glyph_continue,
     "仿写" to R.string.inline_imitate, "反驳" to R.string.inline_rebut, "陪伴" to R.string.inline_companion)
-internal val cardFormats = mapOf("展开" to R.string.inline_expand, "A2UI" to R.string.inline_surface, "HTML" to R.string.inline_html)
-private val styles = mapOf("短答" to R.string.inline_brief, "反问" to R.string.inline_rhetorical,
-    "备选" to R.string.inline_options) + cardFormats
+private val styles = mapOf("自动" to R.string.inline_auto_format, "展开" to R.string.inline_expand,
+    "A2UI" to R.string.inline_surface, "HTML" to R.string.inline_html, "短答" to R.string.inline_brief,
+    "反问" to R.string.inline_rhetorical, "备选" to R.string.inline_options)
 
 @Composable internal fun scopeSummary(q: Question, summary: String): String {
     val intent = if (q.rewrite) R.string.glyph_rewrite else kinds[q.kind]

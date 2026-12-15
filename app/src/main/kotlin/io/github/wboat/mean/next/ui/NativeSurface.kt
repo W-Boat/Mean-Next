@@ -24,13 +24,13 @@ import io.github.wboat.mean.next.ai.SurfaceNode
 import java.time.LocalDate
 import java.time.LocalTime
 
-@Composable internal fun NativeSurface(q: Question, surface: AnswerSurface, enabled: Boolean, change: (AnswerSurface) -> Unit) {
+@Composable internal fun NativeSurface(q: CardState, surface: AnswerSurface, enabled: Boolean, change: (AnswerSurface) -> Unit) {
     val tree = surface.root
     if (tree == null) surface.items.indices.forEach { SurfaceLeaf(surface, it, enabled, change) }
     else Part(q, surface, tree, enabled, change, null)
 }
 
-@Composable private fun Part(q: Question, surface: AnswerSurface, node: SurfaceNode, enabled: Boolean,
+@Composable private fun Part(q: CardState, surface: AnswerSurface, node: SurfaceNode, enabled: Boolean,
                              change: (AnswerSurface) -> Unit, tabs: SurfaceNode?) {
     val colors = MaterialTheme.colorScheme
     val children = node.children

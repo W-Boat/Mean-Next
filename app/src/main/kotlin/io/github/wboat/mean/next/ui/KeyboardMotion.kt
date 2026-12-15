@@ -13,8 +13,8 @@ import kotlin.math.roundToInt
 
 /** Heights for two different keyboards both mean 'open'. Only a transition to or from zero swaps controls. */
 internal fun keyboardFraction(from: Int, to: Int, current: Int, fallback: Float): Float = when {
-    from == to -> fallback
     from > 0 && to > 0 -> 1f
+    from == to -> if (current > 0) 1f else fallback
     else -> (current.toFloat() / maxOf(from, to)).coerceIn(0f, 1f)
 }
 
@@ -28,7 +28,7 @@ internal fun keyboardFraction(from: Int, to: Int, current: Int, fallback: Float)
     val target = if (visible) 1f else 0f
     if (!LocalMotion.current) return rememberUpdatedState(target)
     // A floating keyboard or a host without animated insets still gets a short transition.
-    val fallback = animateFloatAsState(target, tween(160, easing = Settle), label = "keyboard-tools")
+    val fallback = animateFloatAsState(target, tween(160, delayMillis = if (visible) 0 else 64, easing = Settle), label = "keyboard-tools")
     return remember(density, ime, start, end, bars, fallback) { derivedStateOf {
         val base = bars.getBottom(density)
         val from = (start.getBottom(density) - base).coerceAtLeast(0)

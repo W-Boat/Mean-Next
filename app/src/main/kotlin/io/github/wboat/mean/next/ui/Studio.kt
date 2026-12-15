@@ -13,7 +13,8 @@ import io.github.wboat.mean.next.ai.choices
 import io.github.wboat.mean.next.ai.AnswerSurface
 import io.github.wboat.mean.next.ai.parseAnswerSurface
 import io.github.wboat.mean.next.ai.HtmlCard
-import io.github.wboat.mean.next.ai.parseHtmlCard
+import io.github.wboat.mean.next.ai.htmlDocument
+import io.github.wboat.mean.next.ai.ReplyStream
 import io.github.wboat.mean.next.mind.CompanionMind
 import io.github.wboat.mean.next.store.*
 import io.github.wboat.mean.next.text.Manuscript
@@ -30,7 +31,21 @@ internal enum class Route { PAPER, LIBRARY, SETTINGS, CONNECTION, PARTNER }
 internal enum class SaveState { BLANK, EDITED, WRITING, SAVED, FAILED }
 
 /** Only the chosen answer is eligible as the next parent. Questions stay in this session. */
-internal data class ConversationTurn(val prompt: String, val answer: String)
+internal data class ConversationTurn(val prompt: String, val answer: String, val card: CardState? = null) {
+    val readable get() = card?.surface?.plainText ?: answer
+    val folded get() = card != null || answer.length >= 180 || answer.count { it == '\n' } >= 5
+}
+
+/** Session only. Retain component values, never an Activity, WebView, Job or the previous Question. */
+internal class CardState {
+    var surface by mutableStateOf<AnswerSurface?>(null)
+    var html by mutableStateOf<HtmlCard?>(null)
+    var intro by mutableStateOf("")
+    val localFields = mutableStateMapOf<Int, String>()
+    val selectedTabs = mutableStateMapOf<io.github.wboat.mean.next.ai.SurfaceNode, Int>()
+    var initialSurface: AnswerSurface? = null
+    val structured get() = html != null || surface != null
+}
 
 /** The immutable target is never rebased onto another document or a later edit. */
 internal class Question(
@@ -41,15 +56,15 @@ internal class Question(
     val history: List<ConversationTurn> = emptyList(), val continuous: Boolean = false,
     val originalRewrite: Boolean = rewrite,
 ) {
-    val thread = history.map { it.answer }
-    fun currentTurn() = ConversationTurn(input, chosen)
+    val thread get() = history.map { it.readable }
+    fun currentTurn() = ConversationTurn(input, chosen, card.takeIf { it.structured })
     var countdown by mutableIntStateOf(0)
     var preediting by mutableStateOf(false)
     var countdownJob: Job? = null
     var typed by mutableStateOf(typed)
     var literal by mutableStateOf(if (typed) "@" else "")
     var kind by mutableStateOf(if (rewrite) "改写" else "讨论")
-    var style by mutableStateOf("短答")
+    var style by mutableStateOf(if (auto || quick || rewrite) "短答" else "自动")
     var options by mutableStateOf(emptyList<String>())
     var pick by mutableIntStateOf(0)
     val chosen get() = options.getOrNull(pick) ?: answer
@@ -59,16 +74,23 @@ internal class Question(
     var originY = 0f
     var input by mutableStateOf("")
     var answer by mutableStateOf("")
-    var surface by mutableStateOf<AnswerSurface?>(null)
-    var html by mutableStateOf<HtmlCard?>(null)
-    val localFields = mutableStateMapOf<Int, String>()
-    val selectedTabs = mutableStateMapOf<io.github.wboat.mean.next.ai.SurfaceNode, Int>()
-    var initialSurface: AnswerSurface? = null
+    var card by mutableStateOf(CardState())
+    var surface: AnswerSurface? get() = card.surface
+        set(value) { card.surface = value }
+    var html: HtmlCard? get() = card.html
+        set(value) { card.html = value }
+    val localFields get() = card.localFields
+    val selectedTabs get() = card.selectedTabs
+    var initialSurface: AnswerSurface? get() = card.initialSurface
+        set(value) { card.initialSurface = value }
+    var building by mutableStateOf<String?>(null)
+    var receivingCard by mutableStateOf(false)
+    var viewing by mutableIntStateOf(-1)
     var cardStep by mutableIntStateOf(3)
     var cardScroll = 0
     var inCard by mutableStateOf(false)
     val cardStyle get() = style == "展开" || style == "A2UI" || style == "HTML"
-    val docked: Boolean get() = !stale && (inCard || surface != null || html != null || cardStyle ||
+    val docked: Boolean get() = !stale && (inCard || card.structured || building != null || cardStyle ||
         (complete || running) && style != "备选" && (answer.length >= 180 || answer.count { it == '\n' } >= 5))
     var error by mutableStateOf("")
     var running by mutableStateOf(false)
@@ -82,6 +104,7 @@ internal class Question(
         worker?.cancel()
         worker = null
         if (running) error = "已停止。可以修改要求再试。"
+        building = null
         running = false
     }
 }
@@ -1044,7 +1067,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     }
 
     private fun chatAllowed(q: Question): Boolean = q === question && q.continuous && q.thread.isNotEmpty() &&
-        foreground && route == Route.PAPER && inlineVisible && (!q.docked || q.cardStep >= 2) &&
+        foreground && route == Route.PAPER && inlineVisible && q.viewing < 0 && (!q.docked || q.cardStep >= 2) &&
         !expanded && !connecting && !composing && !q.preediting &&
         !blocked && !q.running && !q.complete && !q.stale && q.input.isNotBlank() && q.error.isEmpty() &&
         sensing && prefs.connected && q.target.id == book?.id && q.target.revision == book?.revision
@@ -1092,7 +1115,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         if (question?.stale != false) ask(false, inline = true)
         val q = question?.takeUnless { it.stale || it.preediting } ?: return
         pauseChat(q)
-        if (!q.complete && !q.running && q.style == "短答") q.style = "展开"
+        if (!q.complete && !q.running && q.style == "短答") q.style = "自动"
         q.inCard = true
         q.cardStep = 3
         toolsOpen = false
@@ -1109,22 +1132,19 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     private fun continueWith(q: Question, turns: List<ConversationTurn>, parent: String, input: String,
                              target: Passage = q.target, retainCurrent: Boolean = false,
                              keepRewrite: Boolean = q.originalRewrite && target === q.target) {
-        if (turns.size > 32 || turns.sumOf { it.answer.length + it.prompt.length } > 262144) {
+        if (turns.size > 32 || turns.sumOf { it.answer.length + it.prompt.length + (it.card?.html?.page?.length ?: 0) } > 1048576) {
             message = "暂留内容已满，请先保留或移除一段。"; return
         }
         q.stop()
         val next = Question(target, false, quote = "", parent = parent, continuous = turns.isNotEmpty(),
             history = turns, originalRewrite = keepRewrite, reversed = q.reversed)
         next.input = input
-        next.inCard = q.docked || turns.size >= 2
-        if (q.cardStyle || retainCurrent) next.style = q.style
+        next.inCard = q.docked || turns.size >= 2 || turns.any { it.folded }
+        if (retainCurrent) next.style = q.style
         if (retainCurrent && q.complete) {
             next.answer = q.answer; next.options = q.options; next.pick = q.pick; next.complete = true
-            next.surface = q.surface
-            next.html = q.html
-            next.initialSurface = q.initialSurface
-            next.localFields.putAll(q.localFields)
-            next.selectedTabs.putAll(q.selectedTabs)
+            next.card = q.card
+            next.cardStep = q.cardStep
         }
         question = next
         inlineVisible = true
@@ -1141,7 +1161,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         if (q !== question || blocked || index !in q.thread.indices || q.running) return
         val turns = q.history.filterIndexed { i, _ -> i != index }
         if (turns.isEmpty() && !q.complete && q.input.isEmpty()) { dismissQuestion(); return }
-        continueWith(q, turns, turns.lastOrNull()?.answer.orEmpty(), q.input, retainCurrent = true,
+        continueWith(q, turns, turns.lastOrNull()?.readable.orEmpty(), q.input, retainCurrent = true,
             keepRewrite = q.originalRewrite && index != 0)
     }
     fun again(q: Question) {
@@ -1157,7 +1177,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
     fun stop(q: Question) { if (q === question) { q.stop(); detail(q) } }
     fun skip(q: Question) {
         if (q !== question) return
-        if (q.history.isNotEmpty()) continueWith(q, q.history, q.history.last().answer, "")
+        if (q.history.isNotEmpty()) continueWith(q, q.history, q.history.last().readable, "")
         else if (q.auto) feedback(q, "dismiss") else dismissQuestion()
     }
     fun dismissQuestion() {
@@ -1172,7 +1192,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
 
     private fun generate(q: Question, automatic: Boolean) {
         val p = prefs
-        if (blocked || composing || q.preediting || connecting || q !== question || q.stale || q.running || q.complete || !inlineVisible || route != Route.PAPER) return
+        if (blocked || composing || q.preediting || q.viewing >= 0 || connecting || q !== question || q.stale || q.running || q.complete || !inlineVisible || route != Route.PAPER) return
         pauseChat(q)
         if (automatic && !validAuto(q)) return
         if (!automatic && q.kind == "陪伴" && (q.input.isBlank() || q.input.trim() == "静静陪我")) {
@@ -1205,15 +1225,13 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         q.complete = false
         q.error = ""
         q.answer = ""
-        q.surface = null
-        q.html = null
-        q.initialSurface = null
-        q.localFields.clear()
-        q.selectedTabs.clear()
+        q.card = CardState()
+        q.building = null
+        q.receivingCard = false
         q.cardScroll = 0
         q.cardStep = 3
         val task = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            val collected = StringBuilder()
+            val collected = ReplyStream(variant)
             var last = 0L
             try {
                 val stream = replies?.stream(selected, instruction, parent, notes)
@@ -1223,14 +1241,20 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
                     ensureActive()
                     collected.append(delta)
                     val now = SystemClock.uptimeMillis()
-                    if (last == 0L || now - last >= 32L) {
-                        if (variant != "A2UI" && variant != "HTML") q.answer = collected.toString()
+                    if (last == 0L || now - last >= 32L || collected.format != q.building || collected.receivingCard != q.receivingCard) {
+                        q.building = collected.format
+                        q.receivingCard = collected.receivingCard
+                        if (q.building != null) q.inCard = true
+                        q.card.intro = collected.intro
+                        q.answer = collected.preview
                         last = now
                     }
                 }
                 ensureActive()
-                val raw = collected.toString()
-                if (variant == "A2UI") {
+                collected.finish()
+                q.card.intro = collected.intro
+                val raw = collected.payload
+                if (collected.format == "A2UI") {
                     val rendered = withContext(Dispatchers.Default) { parseAnswerSurface(raw) }
                     ensureActive()
                     if (rendered == null) {
@@ -1240,17 +1264,13 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
                     q.surface = rendered
                     q.initialSurface = rendered
                     q.answer = rendered.plainText
-                } else if (variant == "HTML") {
-                    val card = withContext(Dispatchers.Default) { parseHtmlCard(raw) }
+                } else if (collected.format == "HTML") {
+                    val card = withContext(Dispatchers.Default) { htmlDocument(raw) }
                     ensureActive()
-                    if (card == null) {
-                        q.error = "HTML 内容不完整或包含外部资源。请重试或切换长回答。"
-                        return@launch
-                    }
                     q.html = card
                     q.answer = card.text
-                    if (q.cardStep == 3) q.cardStep = 4
                 } else q.answer = raw
+                if (q.card.structured && q.cardStep in 2..3) q.cardStep = 1
                 if (variant == "备选") q.options = choices(q.answer)
                 q.complete = q.answer.isNotBlank()
                 if (!q.complete) q.error = "没有收到文字，请重试。"
@@ -1258,7 +1278,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
             catch (e: WriterFailure) { ensureActive(); q.error = e.message ?: "无法获取回答。" }
             catch (_: Exception) { ensureActive(); q.error = "无法连接，请检查设置或稍后再试。" }
             finally {
-                if (q.worker === coroutineContext[Job]) { q.running = false; q.worker = null }
+                if (q.worker === coroutineContext[Job]) { q.running = false; q.worker = null; q.building = null }
             }
         }
         q.worker = task
@@ -1306,7 +1326,7 @@ internal class Studio @JvmOverloads constructor(app: Application, private val no
         if (turn >= 0) {
             val remaining = q.history.filterIndexed { i, _ -> i != turn }
             if (remaining.isNotEmpty() || q.complete || q.input.isNotEmpty()) {
-                continueWith(q, remaining, remaining.lastOrNull()?.answer.orEmpty(), q.input, m.target(), true)
+                continueWith(q, remaining, remaining.lastOrNull()?.readable.orEmpty(), q.input, m.target(), true)
             }
         }
         return patch

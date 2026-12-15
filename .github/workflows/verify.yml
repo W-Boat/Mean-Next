@@ -34,6 +34,9 @@ jobs:
       - name: 验证合成 HTML 卡片的脚本交互与页面隔离
         run: |
           set -euo pipefail
+          mkdir -p "$HOME/.local/share/fonts"
+          cp app/src/main/res/font/mean_page.otf "$HOME/.local/share/fonts/"
+          fc-cache "$HOME/.local/share/fonts"
           cd app/build/reports/mean-next
           test -s interaction.html
           flags=(--headless --disable-gpu --disable-background-networking --disable-dev-shm-usage --user-data-dir="$RUNNER_TEMP/mean-card" --window-size=390,420 --virtual-time-budget=2500)
@@ -67,6 +70,7 @@ jobs:
             70-motion-start 71-motion-rising 72-motion-rest
             73-tools-hidden 74-tools-moving 75-tools-open 76-html-entry 77-choice 78-slider 79-html-play
             80-markdown-folded 81-markdown-source 82-markdown-complete
+            83-card-building 84-card-preview 85-card-thread 86-card-reopened
           )
           printf 'scene\tcreated_utc\tcommit\trun\tattempt\tsha256\n' > provenance.tsv
           for name in "${scenes[@]}"; do
@@ -93,6 +97,8 @@ jobs:
             '73-tools-hidden 74-tools-moving' '74-tools-moving 75-tools-open'
             '69-card-entry 76-html-entry' '77-choice 78-slider'
             '80-markdown-folded 81-markdown-source' '81-markdown-source 82-markdown-complete'
+            '83-card-building 84-card-preview' '84-card-preview 77-choice'
+            '85-card-thread 86-card-reopened'
           )
           for pair in "${transitions[@]}"; do
             read -r before after <<< "$pair"
