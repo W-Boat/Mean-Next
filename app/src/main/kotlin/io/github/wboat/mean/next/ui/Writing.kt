@@ -320,8 +320,10 @@ private class PaperHost {
                             val plain = !inline && desk.isEmpty() && !s.toolsOpen
                             if (plain && fraction == 0f) host.restingHeight = bounds.maxHeight
                             val moving = plain && fraction > 0f && fraction < 1f
+                            // TextView.totalPaddingBottom includes all unused vertical space for
+                            // Gravity.TOP. Counting it makes even an empty page fail on the first inset.
                             val fits = moving && view != null && view.scrollY == 0 && !view.hasSelection() &&
-                                (view.layout?.height ?: Int.MAX_VALUE) <= bounds.maxHeight - view.totalPaddingTop - view.totalPaddingBottom
+                                (view.layout?.height ?: Int.MAX_VALUE) <= bounds.maxHeight - view.compoundPaddingTop - view.compoundPaddingBottom
                             // Reuse the actual measured paper, excluding the header, strip and margins.
                             val height = if (fits) maxOf(bounds.maxHeight, host.restingHeight.coerceAtMost(available.roundToPx()))
                                 else bounds.maxHeight

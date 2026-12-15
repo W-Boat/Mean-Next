@@ -544,7 +544,9 @@ class StudioTest {
         val progress = mutableStateOf(0f)
         render(studio(), content = { s ->
             MotionFeedback(true) {
-                Writing(s, requireNotNull(s.book), progress, WindowInsets(bottom = (progress.value * 540).toInt()))
+                androidx.compose.material3.Surface {
+                    Writing(s, requireNotNull(s.book), progress, WindowInsets(bottom = (progress.value * 540).toInt()))
+                }
             }
         }) {
             val paper = native
@@ -566,7 +568,8 @@ class StudioTest {
                 top = next
                 assertSame(paper, native); assertSame(buffer, paper.editableText)
                 assertTrue(paper.isFocused)
-                if (step < 10) assertEquals("height at $step", resting, paper.height)
+                if (step < 10) assertEquals("height at $step, lines=${paper.layout?.height}, scroll=${paper.scrollY}, " +
+                    "selection=${paper.selectionStart}..${paper.selectionEnd}", resting, paper.height)
                 if (step >= 2) {
                     assertTrue(paper.composing)
                     assertEquals(source + "yu", buffer.toString())
