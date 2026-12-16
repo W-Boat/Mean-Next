@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.icu.text.BreakIterator
 import android.os.SystemClock
 import android.text.InputType
 import android.util.TypedValue
@@ -26,10 +25,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.ClipOp
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -80,7 +77,7 @@ import kotlin.math.roundToInt
         transformOrigin = TransformOrigin(0f, 0f)
         translationY = -6.dp.toPx() * exit.value
         alpha = 1f - exit.value
-    }) {
+    }.padding(horizontal = if (q.docked) 0.dp else 2.dp)) {
         val short = maxHeight < 154.dp
         val density = LocalDensity.current
         val split = maxWidth < 340.dp || density.fontScale >= 1.25f || p.size * density.fontScale >= 23f
@@ -131,7 +128,8 @@ import kotlin.math.roundToInt
                         }
                         q.running -> Column {
                             if (!pinStop) StopLine(s, q, motion) { close(false) }
-                            StreamingAnswer(q, body, motion)
+                            if (q.continuous && q.input.isNotBlank()) TurnPrompt(q.input, body)
+                            StreamingAnswer(q, body, motion && p.breathe)
                         }
                         q.complete -> Replies(s, q, body, motion, closing, onAdopt, ::close)
                         q.auto && !s.expanded -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -155,7 +153,8 @@ import kotlin.math.roundToInt
                             if (motion && arriving) MeltAt(q, body)
                         }
                     }
-                    if (motion && q.running && !q.quick && q.input.isNotBlank()) SentInk(q.input, body)
+                    if (motion && q.running && !q.continuous && !q.quick && q.answer.isEmpty() && q.input.isNotBlank() && pinStop)
+                        SentInk(q.input, body)
                 }
             }
             if (pinStop) StopLine(s, q, motion) { close(false) }
@@ -167,8 +166,14 @@ import kotlin.math.roundToInt
 @Composable private fun StopLine(s: Studio, q: Question, motion: Boolean, close: () -> Unit) {
     FlowRow(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            PartnerPen(motion && s.prefs.breathe)
-            InlineAction(stringResource(R.string.inline_stop), accented = true, mark = Mark.STOP) { s.stop(q) }
+            val stop = stringResource(R.string.inline_stop)
+            Row(Modifier.testTag("inline-stop").heightIn(min = 48.dp).clickable(role = Role.Button,
+                onClickLabel = stop) { if (s.question === q && q.running) s.stop(q) }.padding(end = 12.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                if (q.answer.isEmpty()) PartnerPen(motion && s.prefs.breathe)
+                else Glyph(Mark.STOP, MaterialTheme.colorScheme.primary, Modifier.size(16.dp))
+                Text(stop, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp, lineHeight = 19.sp)
+            }
         }
         if (q.continuous) InlineAction(stringResource(R.string.inline_end), mark = Mark.CLOSE, click = close)
     }
@@ -323,7 +328,7 @@ internal class DraftInput {
         else -> R.string.inline_ask_hint
     })
     AndroidView(factory = { context ->
-        InstructionEdit(context).apply {
+        InstructionEdit(context, s.pageFont).apply {
             draft.field = this
             fun active() = draft.field === this && s.question === q && s.inlineVisible && !s.connecting &&
                 !q.running && !q.complete && !q.stale
@@ -376,7 +381,7 @@ internal class DraftInput {
 
 // Composing spans and provisional text never enter the manuscript, saved view state or send timer.
 @SuppressLint("AppCompatCustomView")
-internal class InstructionEdit(context: Context) : EditText(context) {
+internal class InstructionEdit(context: Context, preparedFont: Typeface? = null) : EditText(context) {
     var onSubmit: () -> Unit = {}
     var onRestore: () -> Boolean = { false }
     var changed: (String) -> Unit = {}
@@ -389,7 +394,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     private var sawComposition = false
     private var committedAt = -1000L
     private val composing get() = BaseInputConnection.getComposingSpanStart(editableText) >= 0
-    private val page = resources.getFont(R.font.mean_page)
+    private val page by lazy(LazyThreadSafetyMode.NONE) { preparedFont ?: resources.getFont(R.font.mean_page) }
     private var lastSize = -1f
 
     init {
@@ -545,6 +550,11 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     }
 }
 
+@Composable private fun TurnPrompt(text: String, body: TextStyle) {
+    Text(text, Modifier.testTag("turn-prompt").padding(vertical = 5.dp),
+        style = body, color = MaterialTheme.colorScheme.onSurface)
+}
+
 @Composable private fun Replies(
     s: Studio, q: Question, body: TextStyle, motion: Boolean, closing: Boolean, onAdopt: () -> Unit, close: (Boolean) -> Unit,
 ) {
@@ -561,8 +571,7 @@ internal class InstructionEdit(context: Context) : EditText(context) {
     val tapLabel = stringResource(if (followAllowed) R.string.inline_follow else R.string.inline_pick)
     val enabled = !closing && !s.blocked
     Column(Modifier.fillMaxWidth()) {
-        if (q.continuous && q.input.isNotBlank()) Text(q.input, Modifier.testTag("turn-prompt").padding(vertical = 5.dp),
-            style = body, color = MaterialTheme.colorScheme.onSurface)
+        if (q.continuous && q.input.isNotBlank()) TurnPrompt(q.input, body)
         options.forEachIndexed { index, text ->
             key(index, text) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
@@ -574,15 +583,21 @@ internal class InstructionEdit(context: Context) : EditText(context) {
                 }
             }
         }
-        AnswerOptions(s, q, motion, enabled) {
-            InlineAction(saveLabel, Modifier.testTag("inline-adopt"), enabled = enabled, accented = true,
-                mark = if (q.rewrite) Mark.REPLACE else Mark.INSERT) {
-                act(pick, onAdopt)
+        AnswerOptions(s, q, motion, enabled, overflow = { active ->
+            InlineAction(stringResource(R.string.inline_retry), Modifier.testTag("inline-retry"), active, mark = Mark.RETRY) { act(pick) { s.again(q) } }
+            if (!q.docked && q.options.isEmpty()) IconCommand(Mark.CARD, "在底卡中查看", Modifier.testTag("inline-card"), active) { s.openCard() }
+            if (q.continuous) InlineAction(stringResource(R.string.inline_end), enabled = active, mark = Mark.CLOSE) { act(pick) { close(false) } }
+        }, trailing = {
+            InlineAction(discardLabel, Modifier.testTag("inline-discard"), enabled, mark = Mark.CLOSE) { act(pick) { close(true) } }
+        }) {
+            val color = MaterialTheme.colorScheme.primary.copy(alpha = if (enabled) 1f else .38f)
+            Row(Modifier.testTag("inline-adopt").heightIn(min = 48.dp)
+                .clickable(enabled = enabled, role = Role.Button, onClickLabel = saveLabel) { act(pick, onAdopt) }
+                .padding(end = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Glyph(Mark.CHECK, color, Modifier.size(17.dp))
+                Text(saveLabel, color = color, fontSize = 14.sp, lineHeight = 20.sp, fontWeight = FontWeight.Medium)
             }
-            InlineAction(discardLabel, Modifier.testTag("inline-discard"), enabled, mark = Mark.DELETE) { act(pick) { close(true) } }
-            InlineAction(stringResource(R.string.inline_retry), Modifier.testTag("inline-retry"), enabled, mark = Mark.RETRY) { act(pick) { s.again(q) } }
-            if (!q.docked && q.options.isEmpty()) IconCommand(Mark.CARD, "在底卡中查看", Modifier.testTag("inline-card"), enabled) { s.openCard() }
-            if (q.continuous) InlineAction(stringResource(R.string.inline_end), enabled = enabled, mark = Mark.CLOSE) { act(pick) { close(false) } }
         }
         if (!followAllowed) InlineNote(stringResource(R.string.inline_manual))
         if (q.error.isNotBlank()) InlineNote(q.error, error = true)
@@ -720,38 +735,29 @@ internal class InstructionEdit(context: Context) : EditText(context) {
 
 @Composable private fun StreamingAnswer(q: Question, body: TextStyle, motion: Boolean) {
     val text = q.answer
-    if (text.isEmpty()) return
-    val ink = MaterialTheme.colorScheme.primary
-    if (!motion || text.length > 512) {
-        Text(text, Modifier.padding(vertical = 6.dp), style = body, color = ink)
+    if (text.isEmpty()) {
+        // Reserve one line even before the first token so a short request keeps its height.
+        Spacer(Modifier.height(48.dp))
         return
     }
-    // Animate only the newly received graphemes. Earlier lines retain their positions and layout.
-    val chars = remember { BreakIterator.getCharacterInstance() }
-    val fall = remember { Animatable(0f) }
-    var previous by remember { mutableIntStateOf(0) }
-    var start by remember { mutableIntStateOf(0) }
+    val ink = MaterialTheme.colorScheme.primary
+    // Draw a caret in the same line box as the finished answer. No extra glyph in the
+    // measured string, no replay of earlier lines and no animation restart per token.
+    val pulse = if (motion) rememberInfiniteTransition(label = "行间落笔").animateFloat(.46f, 1f,
+        infiniteRepeatable(tween(720, easing = FastOutSlowInEasing), RepeatMode.Reverse), label = "笔尖") else null
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(text) {
-        chars.setText(text)
-        val boundary = previous.coerceAtMost(text.length)
-        start = if (chars.isBoundary(boundary)) boundary else chars.preceding(boundary).coerceAtLeast(0)
-        previous = text.length
-        fall.snapTo(0f)
-        fall.animateTo(1f, tween(105, easing = Settle))
-    }
     Text(text, style = body, color = ink, onTextLayout = { layout = it },
-        modifier = Modifier.padding(vertical = 6.dp).drawWithCache {
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("stream-answer").padding(vertical = 6.dp).drawWithCache {
             val result = layout
-            val tail = if (result != null && result.layoutInput.text.text == text && start < text.length)
-                result.getPathForRange(start, text.length) else null
+            val tail = result?.takeIf { it.layoutInput.text.text == text }?.getCursorRect(text.length)
+            val width = 1.5.dp.toPx()
+            val half = body.fontSize.toPx() * .45f
             onDrawWithContent {
-                val progress = fall.value
-                if (tail == null || progress >= 1f) drawContent() else {
-                    clipPath(tail, ClipOp.Difference) { this@onDrawWithContent.drawContent() }
-                    translate(top = 2.5.dp.toPx() * (1f - progress)) {
-                        clipPath(tail) { this@onDrawWithContent.drawContent() }
-                    }
+                drawContent()
+                if (tail != null && size.width >= width) {
+                    val x = tail.center.x.coerceIn(width / 2, size.width - width / 2)
+                    val y = tail.center.y
+                    drawLine(ink, Offset(x, y - half), Offset(x, y + half), width, alpha = pulse?.value ?: 1f)
                 }
             }
         })

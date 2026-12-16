@@ -144,8 +144,7 @@ internal class InputRules(private val context: WakeContext) {
     }
 
     private fun enter(text: CharSequence, at: Int): InputChange? {
-        var start = at
-        while (start > 0 && text[start - 1] != '\n') start--
+        val start = context.seek(text, at)
         var content = start
         while (content < at && text[content].isIndent()) content++
         val leading = text.subSequence(start, content).toString()

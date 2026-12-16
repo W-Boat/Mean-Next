@@ -30,7 +30,10 @@ private class KeyboardExtent(var height: Int = 0, var closing: Boolean = false)
     // A docked IME supplies its own clock. Never leave a second tween running behind it:
     // a short dismiss would otherwise reveal that tween again when the insets reset.
     val docked by remember(density, ime, start, end, bars) { derivedStateOf {
-        maxOf(start.getBottom(density), end.getBottom(density), ime.getBottom(density)) > bars.getBottom(density)
+        // During normal opening/closing the endpoints are sufficient. Leave the live
+        // bottom inset to layout instead of observing it in composition on every frame.
+        val base = bars.getBottom(density)
+        start.getBottom(density) > base || end.getBottom(density) > base || ime.getBottom(density) > base
     } }
     val fallback = remember { Animatable(0f) }
     // A reversal can report the *partial* height as the next source. Use the full

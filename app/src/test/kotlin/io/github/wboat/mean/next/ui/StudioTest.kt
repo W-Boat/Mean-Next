@@ -1256,6 +1256,71 @@ class StudioTest {
         }
     }
 
+    @Test fun streamingBetweenParagraphsKeepsTheSameLineUntilExplicitAdoption() {
+        val old = "她把车票放回口袋。"
+        val source = "候车室安静下来。\n$old\n广播又响了一遍。"
+        val answer = "她捏着票角，迟迟没松手。"
+        render(handwritten(source, Preferences(motion = false))) {
+            val editor = native
+            val start = source.indexOf(old)
+            editor.setSelection(start, start + old.length)
+            editor.requestRewrite()
+            val q = requireNotNull(app.question)
+            instruction().editableText.append("写出一点犹豫")
+            app.collapse(q)
+            q.running = true
+            settle()
+            val waiting = node("inline").boundsInRoot
+            for (i in 1..answer.length) {
+                q.answer = answer.take(i)
+                frames(3)
+                assertSame(editor, native)
+                assertEquals(waiting, node("inline").boundsInRoot)
+                assertEquals(source, editor.editableText.toString())
+                assertEquals(source, app.book!!.snapshot())
+                node("inline-stop")
+                if (i == 8) capture("93-ink-stream") { assertBlue(it, "stream-answer") }
+            }
+            val streaming = node("stream-answer").boundsInRoot
+            q.running = false
+            complete(q, answer)
+            assertEquals(streaming, node("complete-answer").boundsInRoot)
+            assertEquals(waiting, node("inline").boundsInRoot)
+            node("inline-adopt"); node("inline-discard")
+            touch("inline-more"); node("inline-retry"); node("inline-card"); node("inline-compare")
+            capture("94-ink-actions")
+            touch("inline-more")
+            assertEquals(waiting, node("inline").boundsInRoot)
+            touch("inline-adopt")
+            await { !app.blocked }; settle()
+            assertNull(app.question)
+            assertEquals(source.replace(old, answer), native.editableText.toString())
+            assertEquals(native.editableText.toString(), app.book!!.snapshot())
+            capture("95-ink-applied")
+            applyPatch(requireNotNull(app.undo())); settle()
+            assertEquals(old, app.book!!.target().text)
+            assertEquals(source, editor.editableText.toString())
+            capture("96-ink-undone")
+        }
+    }
+
+    @Test fun stoppingInkKeepsTheDraftAndDoesNotAdoptPartialText() {
+        render(handwritten(dialogue, Preferences(dark = true, motion = false)), fontScale = 1.3f) {
+            native.setSelection(0, dialogue.length)
+            native.requestRewrite()
+            val q = requireNotNull(app.question)
+            instruction().editableText.append("让她迟疑一下")
+            app.collapse(q); q.running = true; q.answer = "她想了想，还是问了出来。"
+            draw("97-ink-night") { assertBlue(it, "stream-answer") }
+            touch("inline-stop")
+            assertFalse(q.running || q.complete)
+            assertNull(q.worker)
+            assertEquals("让她迟疑一下", q.input)
+            assertEquals(dialogue, native.editableText.toString())
+            assertEquals(dialogue, app.book!!.snapshot())
+        }
+    }
+
     @Test fun anInlineRewriteReservesSpaceBetweenParagraphsAndReleasesItOnDiscard() {
         val sentence = "她把车票放回口袋。"
         val text = "候车室安静下来。\n$sentence\n广播又响了一遍。"

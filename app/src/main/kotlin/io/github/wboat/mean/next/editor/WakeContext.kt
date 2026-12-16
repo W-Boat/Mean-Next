@@ -3,13 +3,25 @@ package io.github.wboat.mean.next.editor
 /** Lazy prefix for a single Editable. Ordinary keystrokes only invalidate a position. */
 internal class WakeContext {
     private var lineStart = 0
+    // Only the current line uses these cursors. A replacement buffer may share
+    // completed paragraphs but must prove its own partial prefix again.
+    private var buffer: CharSequence? = null
+    private var scanned = 0
+    private var plainUntil = 0
     private var fence = ' '
     private var fenceWidth = 0
     private val quotes = StringBuilder()
 
     fun invalidate(at: Int) {
-        if (at >= lineStart) return
+        if (at == 0) buffer = null
+        if (at >= lineStart) {
+            scanned = minOf(scanned, at)
+            plainUntil = minOf(plainUntil, at)
+            return
+        }
         lineStart = 0
+        scanned = 0
+        plainUntil = 0
         fenceWidth = 0
         quotes.clear()
     }
@@ -92,14 +104,27 @@ internal class WakeContext {
 
     private fun Char.isBoundary() = isWhitespace() || this in "，。！？；、"
 
-    private fun seek(text: CharSequence, at: Int) {
+    fun seek(text: CharSequence, at: Int): Int {
         invalidate(at)
-        for (i in lineStart until at) {
-            if (text[i] == '\n') {
+        if (buffer !== text) {
+            buffer = text
+            scanned = lineStart
+            plainUntil = lineStart
+        }
+        for (i in scanned until at) {
+            val c = text[i]
+            if (c == '\n') {
                 readLine(text, lineStart, i, quotes)
                 lineStart = i + 1
+                plainUntil = lineStart
+            } else if (i == plainUntil && (c in '\u3400'..'\u9fff' || c in "，。！？；、：　 ")) {
+                // These units cannot open a link, quote, escape, code or fence.
+                // Stop at the first ambiguous unit, including a partial URL.
+                plainUntil++
             }
         }
+        scanned = at
+        return lineStart
     }
 
     fun inFence(text: CharSequence, at: Int): Boolean {
@@ -128,7 +153,7 @@ internal class WakeContext {
     fun isProse(text: CharSequence, at: Int, formatting: Boolean = false): Boolean {
         if (at !in 0..text.length) return false
         seek(text, at)
-        // Never cache the partial line. Typing can still turn its prefix into a fence.
+        // Recheck line starts even when a previously plain prefix was cached.
         val savedWidth = fenceWidth
         val savedFence = fence
         val prose = readLine(text, lineStart, at, StringBuilder(quotes), formatting)
@@ -162,6 +187,7 @@ internal class WakeContext {
         var ticks = 0
         var destination = 0
         var link = false
+        i = maxOf(i, plainUntil)
         while (i < end) {
             val c = text[i]
             if (c == '`') {

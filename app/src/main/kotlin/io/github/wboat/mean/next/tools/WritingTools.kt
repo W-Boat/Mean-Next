@@ -122,9 +122,10 @@ private fun LazyListState.numbered(): List<Any> {
             val first = if (prepared || show) rememberLazyListState() else null
             val progress = if (alt || expanded || draft || rows == 0) rememberUpdatedState(if (show) 1f else 0f) else reveal
             val needStatus by remember(progress) { derivedStateOf { progress.value < 1f } }
-            val suggestions = s.suggestions
+            val suggestions = if (mountStrip) s.suggestions else emptyList()
             // Never scroll to the beginning for a suggestion. Keep the user's pinned keys anchored.
-            val pins = remember(tools, rows, suggestions) { tools.displayRows(rows, suggestions) }
+            val fixedRows = remember(tools, rows) { tools.displayRows(rows, emptyList()) }
+            val pins = remember(tools, fixedRows, suggestions) { tools.withSuggestions(fixedRows, suggestions) }
             val second = if (first != null && count == 2) rememberLazyListState() else null
             val last = if (pins.second.isEmpty()) first else second
             val lastKeys = pins.second.ifEmpty { pins.first }

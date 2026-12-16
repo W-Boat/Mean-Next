@@ -17,6 +17,44 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 class InputRulesTest {
+    @Test fun millionCharacterParagraphReusesCheckedPrefixForPairingAndEnter() {
+        val draft = StringBuilder("春风吹过。".repeat(200_000))
+        val text = object : CharSequence by draft {
+            var reads = 0
+            override fun get(index: Int): Char { reads++; return draft[index] }
+            override fun subSequence(startIndex: Int, endIndex: Int): CharSequence {
+                reads += endIndex - startIndex
+                return draft.substring(startIndex, endIndex)
+            }
+            override fun toString(): String = error("Do not copy the manuscript")
+        }
+        val context = WakeContext()
+        val rules = InputRules(context).apply { configure(Preferences(pairs = true, indent = 2), true) }
+        val end = text.length
+        assertEquals(1_000_000, end)
+        assertEquals(InputChange(end, end, "《》", end + 1), rules.type(text, end, end, '《'))
+        val cold = text.reads
+        assertTrue("cold reads=$cold", cold in end..(end + 64))
+        var maxReads = 0
+        repeat(16) {
+            context.invalidate(draft.length)
+            draft.append('雨')
+            text.reads = 0
+            val at = text.length
+            assertEquals(InputChange(at, at, "《》", at + 1), rules.type(text, at, at, '《'))
+            assertEquals(InputChange(at, at, "\n　　"), rules.type(text, at, at, '\n'))
+            assertTrue("warm reads=${text.reads}", text.reads in 1..96)
+            maxReads = maxOf(maxReads, text.reads)
+        }
+        println("InputRules utf16=$end coldPairReads=$cold warmPairAndEnterMaxReads=$maxReads samples=16")
+        context.invalidate(end)
+        draft.insert(end, "`code")
+        assertNull(rules.type(text, text.length, text.length, '《'))
+        context.invalidate(0)
+        draft.insert(0, "```\n")
+        assertTrue(context.inFence(text, text.length))
+    }
+
     private fun enter(value: String, p: Preferences = Preferences(), md: Boolean = true, at: Int = value.length): String {
         val rules = InputRules(WakeContext()).apply { configure(p, md) }
         val edit = rules.type(value, at, at, '\n') ?: InputChange(at, at, "\n")

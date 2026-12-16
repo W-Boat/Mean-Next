@@ -24,16 +24,20 @@ import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.os.trace
 import androidx.core.view.doOnPreDraw
 import io.github.wboat.mean.next.editor.PaperEdit
 import io.github.wboat.mean.next.R
 import io.github.wboat.mean.next.markup.decorate
 import io.github.wboat.mean.next.markup.ReadingPaper
 import io.github.wboat.mean.next.settings.InlineConnection
+import io.github.wboat.mean.next.store.Preferences
+import io.github.wboat.mean.next.text.InkRange
 import io.github.wboat.mean.next.text.Manuscript
 import io.github.wboat.mean.next.text.Patch
 import io.github.wboat.mean.next.tools.WritingTools
@@ -50,6 +54,35 @@ private class PaperHost {
     var scroll = 0
     var active = false
     var restingHeight = 0
+    var style: AppliedPaperStyle? = null
+}
+
+// Scoped to one native view. Input and patch callbacks still refresh ink immediately.
+// Avoid rebuilding palettes and cancelling scroll effects for unrelated IME or save updates.
+private class AppliedPaperStyle(
+    val prefs: Preferences, val colors: ColorScheme, val density: Density, val reduced: Boolean,
+    val markdown: Boolean, val paused: Boolean, val marks: List<InkRange>,
+)
+
+private fun PaperHost.syncStyle(
+    editor: PaperEdit, p: Preferences, colors: ColorScheme, density: Density, reduced: Boolean,
+    markdown: Boolean, paused: Boolean, marks: List<InkRange>,
+) {
+    val old = style
+    val appearanceChanged = old == null || old.prefs !== p || old.colors !== colors || old.density != density || old.reduced != reduced
+    val inputChanged = old == null || old.prefs !== p || old.markdown != markdown
+    val decorationChanged = appearanceChanged || old?.paused != paused
+    val styleChanged = appearanceChanged || inputChanged || old?.marks !== marks
+    if (!decorationChanged && !styleChanged) return
+    trace("Mean.syncPaperStyle") {
+        if (appearanceChanged) editor.appearance(colors.onSurface.toArgb(), colors.surface.toArgb(), colors.primary.toArgb(),
+            p.size, p.spacing, p.breathe, !reduced, p.serif, with(density) { p.size.sp.toPx() })
+        if (inputChanged) editor.configureInput(p, markdown)
+        if (decorationChanged) editor.decorate(p, p.focus, paused)
+        if (appearanceChanged) editor.paragraphGap(if (p.rules == 0) p.gap else 0)
+        if (styleChanged) editor.renderStyle(markdown, marks, colors.primary.toArgb(), colors.onSurfaceVariant.toArgb())
+        style = AppliedPaperStyle(p, colors, density, reduced, markdown, paused, marks)
+    }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -238,8 +271,9 @@ private class PaperHost {
                 Box(Modifier.fillMaxSize().padding(horizontal = horizontal).clipToBounds()
                     .onSizeChanged { actualHeight = it.height }) {
                     AndroidView(factory = { ctx ->
-                        PaperEdit(ctx, s.pageFont.takeIf { p.serif }).apply {
+                        trace("Mean.createEditor") { PaperEdit(ctx, s.pageFont.takeIf { p.serif }) }.apply {
                             host.view = this
+                            host.style = null
                             applyInput = { at, until, value, a, b ->
                                 if (current() !== this || s.deskBusy) false else {
                                     val patch = s.replace(at, until, value, a, b)
@@ -258,8 +292,10 @@ private class PaperHost {
                             }
                             onPaste = { s.pasteText(it) }
                             templateNext = { s.templateNext?.invoke() == true }
-                            load(m.snapshot(), m.start, m.end)
-                            restoreViewport(s.viewport.first, s.viewport.second)
+                            trace("Mean.loadEditor") {
+                                load(m.snapshot(), m.start, m.end)
+                                restoreViewport(s.viewport.first, s.viewport.second)
+                            }
                             manualInput = { host.manual = it }
                             boundary = m::boundary
                             changed = { at, removed, inserted ->
@@ -327,7 +363,9 @@ private class PaperHost {
                             // Reuse the actual measured paper, excluding the header, strip and margins.
                             val height = if (fits) maxOf(bounds.maxHeight, host.restingHeight.coerceAtMost(available.roundToPx()))
                                 else bounds.maxHeight
-                            val paper = child.measure(bounds.copy(minHeight = height, maxHeight = height))
+                            val size = if (height == bounds.maxHeight && bounds.minHeight == height) bounds
+                                else bounds.copy(minHeight = height, maxHeight = height)
+                            val paper = if (moving) trace("Mean.imeMeasurePaper") { child.measure(size) } else child.measure(size)
                             layout(paper.width, bounds.maxHeight) { paper.placeRelative(0, 0) }
                         }.testTag("paper")
                         .onFocusChanged { if (!it.hasFocus) s.cancelPause() },
@@ -335,7 +373,7 @@ private class PaperHost {
                             view.cancelKeyboard()
                             view.applyInput = { _, _, _, _, _ -> false }
                             view.onCopy = { true }; view.onCut = { true }; view.onPaste = { true }; view.templateNext = { false }
-                            if (host.view === view) host.view = null
+                            if (host.view === view) { host.view = null; host.style = null }
                             if (s.book === m) { s.composition(false); s.cancelPause() }
                             view.changed = { _, _, _ -> }; view.selected = { _, _ -> }; view.compositionChanged = {}
                             view.onAnchor = { _, _, _ -> }; view.requestRewrite = {}; view.undoRequested = {}
@@ -346,12 +384,8 @@ private class PaperHost {
                             view.literalAt = p.literalAt || unavailable
                             view.literalHash = p.literalHash || unavailable
                             view.cardAtTop = docked && q?.cardStep == 4
-                            view.appearance(colors.onSurface.toArgb(), colors.surface.toArgb(), colors.primary.toArgb(),
-                                p.size, p.spacing, p.breathe, !reducedMotion, p.serif, with(density) { p.size.sp.toPx() })
-                            view.configureInput(p, s.markdown)
-                            view.decorate(p, p.focus, s.hasSelection || inline || desk.isNotEmpty() || s.toolsOpen)
-                            view.paragraphGap(if (p.rules == 0) p.gap else 0)
-                            view.renderStyle(s.markdown, s.marks, colors.primary.toArgb(), colors.onSurfaceVariant.toArgb())
+                            host.syncStyle(view, p, colors, density, reducedMotion, s.markdown,
+                                s.hasSelection || inline || desk.isNotEmpty() || s.toolsOpen, s.marks)
                         })
                     if (inline && !docked && q != null) key(q) {
                         // The native line reserves the measured height. No synthetic character enters Editable.

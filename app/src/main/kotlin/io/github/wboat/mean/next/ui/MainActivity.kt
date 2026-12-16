@@ -17,6 +17,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.os.trace
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.ViewModelProvider
 import io.github.wboat.mean.next.settings.Settings
@@ -27,7 +28,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val session = studio // Start restoration while the window and composition are being set up.
+        val session = trace("Mean.obtainStudio") { studio } // Restoration runs while the window is set up.
         enableEdgeToEdge()
         setContent {
             ReportDrawnWhen { session.book != null || !session.blocked }

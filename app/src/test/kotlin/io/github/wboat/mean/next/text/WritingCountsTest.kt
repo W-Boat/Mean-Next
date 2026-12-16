@@ -71,7 +71,7 @@ class WritingCountsTest {
     }
 
     @Test fun longSingleParagraphVersionsRemainReadableAfterLaterEditsAndReplay() {
-        for (size in listOf(100_000, 300_000)) {
+        for (size in listOf(100_000, 300_000, 1_000_000)) {
             val text = "稿".repeat(size)
             val middle = size / 2
             val doc = Manuscript("a", text, middle, middle, listOf(InkRange(0, size)))

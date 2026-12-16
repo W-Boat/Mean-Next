@@ -1,0 +1,12 @@
+Lio/github/wboat/mean/next/ui/MainActivity;
+HSPLio/github/wboat/mean/next/ui/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lio/github/wboat/mean/next/ui/Studio;
+HSPLio/github/wboat/mean/next/ui/Studio;-><init>(Landroid/app/Application;)V
+Lio/github/wboat/mean/next/store/Notebook;
+Lio/github/wboat/mean/next/ui/PreparedPaper;
+Lio/github/wboat/mean/next/text/Manuscript;
+Lio/github/wboat/mean/next/editor/PaperEdit;
+HPLio/github/wboat/mean/next/editor/PaperEdit;->onCreateInputConnection(Landroid/view/inputmethod/EditorInfo;)Landroid/view/inputmethod/InputConnection;
+Lio/github/wboat/mean/next/ui/KeyboardMotionKt;
+Lio/github/wboat/mean/next/tools/WritingToolsKt;
+Lio/github/wboat/mean/next/ui/InlineKt;

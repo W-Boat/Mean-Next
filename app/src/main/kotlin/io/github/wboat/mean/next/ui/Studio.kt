@@ -144,7 +144,7 @@ private class PreparedPaper(val draft: Draft?, prefs: Preferences) {
 private class Restored(
     val options: Result<Preferences>, val recent: Result<String?>, val draft: Result<Draft?>,
     val ids: Result<Set<String>>, val learned: Result<CompanionMind>, val paper: PreparedPaper, val font: Typeface?,
-    val toolbar: Toolbox?,
+    val toolbar: Toolbox,
 )
 
 internal class Studio @JvmOverloads constructor(app: Application, archive: Notebook? = null,
@@ -298,14 +298,18 @@ internal class Studio @JvmOverloads constructor(app: Application, archive: Noteb
 
     fun restore() = work("无法读取本机文稿或设置。原文件已保留，请重试。") {
         val restored = Writes.submit {
-            val settings = runCatching { notebook.preferences() }
-            val latest = runCatching { notebook.lastId() }
-            val attempt = runCatching { latest.getOrNull()?.let(notebook::load) }
-            val p = settings.getOrNull() ?: Preferences(offline = true)
-            val font = if (p.serif) getApplication<Application>().resources.getFont(R.font.mean_page) else null
-            Restored(settings, latest, attempt, runCatching { notebook.privatePapers() },
-                runCatching { CompanionMind(notebook.loadMind()) }, PreparedPaper(attempt.getOrNull(), p), font,
-                p.toolbar.takeIf { it.isNotBlank() }?.let { Toolbox.decode(it) })
+            trace("Mean.restore") {
+                val settings = runCatching { notebook.preferences() }
+                val latest = runCatching { notebook.lastId() }
+                val attempt = runCatching { trace("Mean.readDraft") { latest.getOrNull()?.let(notebook::load) } }
+                val p = settings.getOrNull() ?: Preferences(offline = true)
+                val font = if (p.serif) trace("Mean.pageFont") {
+                    getApplication<Application>().resources.getFont(R.font.mean_page)
+                } else null
+                Restored(settings, latest, attempt, runCatching { notebook.privatePapers() },
+                    runCatching { CompanionMind(notebook.loadMind()) }, PreparedPaper(attempt.getOrNull(), p), font,
+                    trace("Mean.restoreToolbar") { Toolbox.decode(p.toolbar) })
+            }
         }.await()
         prefs = restored.options.getOrNull() ?: Preferences(offline = true)
         rememberLast = restored.recent.isSuccess
@@ -325,7 +329,7 @@ internal class Studio @JvmOverloads constructor(app: Application, archive: Noteb
         ).joinToString("")
     }
 
-    private fun install(paper: PreparedPaper) {
+    private fun install(paper: PreparedPaper) = trace("Mean.installPaper") {
         val draft = paper.draft
         closeDesk()
         revisionCache = RevisionCache()

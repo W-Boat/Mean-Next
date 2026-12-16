@@ -192,7 +192,10 @@ private val styles = mapOf("自动" to R.string.inline_auto_format, "展开" to 
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable internal fun AnswerOptions(s: Studio, q: Question, motion: Boolean, enabled: Boolean,
-                                       initiallyOpen: Boolean = false, actions: @Composable () -> Unit) {
+                                       initiallyOpen: Boolean = false,
+                                       overflow: (@Composable (Boolean) -> Unit)? = null,
+                                       trailing: (@Composable () -> Unit)? = null,
+                                       actions: @Composable () -> Unit) {
     var more by remember(q) { mutableStateOf(initiallyOpen) }
     var compare by remember(q) { mutableStateOf(false) }
     var feedback by remember(q) { mutableStateOf(false) }
@@ -207,17 +210,19 @@ private val styles = mapOf("自动" to R.string.inline_auto_format, "展开" to 
     }
     FlowRow(Modifier.fillMaxWidth()) {
         actions()
-        if (!initiallyOpen && (canCompare || s.sensing)) {
+        if (!initiallyOpen && (overflow != null || canCompare || s.sensing)) {
             val state = stringResource(if (more) R.string.inline_more_open else R.string.inline_more_closed)
             InlineAction(stringResource(if (more) R.string.inline_hide else R.string.glyph_more),
-                Modifier.testTag("inline-more").semantics { stateDescription = state }, enabled, mark = Mark.MORE) {
+                Modifier.testTag("inline-more").semantics { stateDescription = state }, enabled, accented = more, mark = Mark.MORE) {
                 more = !more
             }
         }
+        trailing?.invoke()
     }
     InlineOptions(more, motion) {
         Column {
             FlowRow(Modifier.fillMaxWidth()) {
+                overflow?.invoke(enabled && more)
                 if (canCompare) InlineAction(stringResource(when {
                     compare -> R.string.inline_hide_compare
                     quoted -> R.string.inline_compare

@@ -1,0 +1,9 @@
+Lio/github/wboat/mean/next/ui/MainActivity;
+SLio/github/wboat/mean/next/ui/MainActivity;->onCreate(Landroid/os/Bundle;)V
+Lio/github/wboat/mean/next/ui/Studio;
+SLio/github/wboat/mean/next/ui/Studio;-><init>(Landroid/app/Application;)V
+Lio/github/wboat/mean/next/store/Notebook;
+Lio/github/wboat/mean/next/ui/PreparedPaper;
+Lio/github/wboat/mean/next/text/Manuscript;
+Lio/github/wboat/mean/next/ui/WritingKt;
+Lio/github/wboat/mean/next/editor/PaperEdit;

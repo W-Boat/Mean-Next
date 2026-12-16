@@ -5,6 +5,28 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WakeContextTest {
+    @Test fun cachedLineAgreesWithFreshScanAfterInteriorChangesAndBackwardSeeks() {
+        val draft = StringBuilder("开头。\n" + "正文，".repeat(800) + "结尾。")
+        val context = WakeContext()
+        fun verify() {
+            for (at in listOf(draft.length, 8, 4, 5, draft.length - 1, draft.length)) {
+                for (formatting in listOf(false, true)) {
+                    val expected = WakeContext().isProse(draft.toString(), at, formatting)
+                    org.junit.Assert.assertEquals(expected, context.isProse(draft, at, formatting))
+                }
+            }
+        }
+        verify()
+        for (token in listOf("`", "“", "\n```\n", "[址](", "\\", "\n　　＞", "https://x", "\n　　", "\n\n")) {
+            context.invalidate(7)
+            draft.insert(7, token)
+            verify()
+            context.invalidate(7)
+            draft.delete(7, 7 + token.length)
+            verify()
+        }
+    }
+
     private fun wake(value: String) = WakeContext().canWake(value, value.length, value.length)
 
     @Test fun hashRequiresARealTargetAndRejectsAmbiguousTokens() {

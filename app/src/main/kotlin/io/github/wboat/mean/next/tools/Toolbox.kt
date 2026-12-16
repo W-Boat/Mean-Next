@@ -62,7 +62,11 @@ internal val punctuation = buildList<ToolKey> {
     symbol("\n", R.string.tool_break)
 }
 
-internal val markdown = buildList<ToolKey> {
+// Plain default strips only use editing and punctuation. Build the remaining catalogue
+// on the first Markdown panel or saved configuration that actually needs it.
+internal val markdown by lazy { markdownKeys() }
+
+private fun markdownKeys() = buildList<ToolKey> {
     fun prefix(title: Int, mark: Mark?, value: String) = add(ToolKey("p:$value", value, title, left = value, linePrefix = true, mark = mark))
     fun wrap(title: Int, mark: Mark, left: String, right: String = left) = add(ToolKey("m:$left", left, title, left = left, right = right, mark = mark))
     listOf(R.string.tool_h1, R.string.tool_h2, R.string.tool_h3, R.string.tool_h4, R.string.tool_h5, R.string.tool_h6)
@@ -82,7 +86,8 @@ internal val markdown = buildList<ToolKey> {
     wrap(R.string.tool_footnote, Mark.FOOTNOTE, "[^", "]")
 }
 
-private val builtIns = (editing + punctuation + markdown).associateBy { it.id }
+private val builtIns by lazy { (editing + punctuation + markdown).associateBy { it.id } }
+private val symbols by lazy { punctuation.associateBy { it.label } }
 private val defaultPins = punctuation.take(6) + listOf(Command.REDO, Command.LEFT, Command.RIGHT, Command.DRAG, Command.PASTE).map { editing[it.ordinal] }
 
 internal const val MAX_KEYS = 64
@@ -107,14 +112,22 @@ internal data class Toolbox(
     val boundary get() = split ?: (pins.size + 1) / 2
     fun row(second: Boolean) = if (second) pins.drop(boundary) else pins.take(boundary)
 
-    fun strip(suggestions: List<String>) = (suggestions.mapNotNull { builtIns["s:$it"] } + pins).distinctBy { it.id }
+    fun strip(suggestions: List<String>) = (suggestions.mapNotNull { symbols[it] } + pins).distinctBy { it.id }
 
     fun displayRows(rows: Int, suggestions: List<String>): Pair<List<ToolKey>, List<ToolKey>> {
         if (rows == 0) return emptyList<ToolKey>() to emptyList()
-        val extra = suggestions.mapNotNull { builtIns["s:$it"] }.distinct().filterNot { it in pins }
-        val first = (if (rows == 2) row(false) else pins).filterNot { it.command == Command.UNDO }
-        val second = if (rows == 2) row(true).filterNot { it.command == Command.UNDO } else emptyList()
-        return (first + extra) to second
+        val first = if (rows == 2) row(false) else pins
+        val second = if (rows == 2) row(true) else emptyList()
+        val withoutUndo = if (pins.any { it.command == Command.UNDO }) {
+            first.filterNot { it.command == Command.UNDO } to second.filterNot { it.command == Command.UNDO }
+        } else first to second
+        return withSuggestions(withoutUndo, suggestions)
+    }
+
+    fun withSuggestions(base: Pair<List<ToolKey>, List<ToolKey>>, suggestions: List<String>): Pair<List<ToolKey>, List<ToolKey>> {
+        if (suggestions.isEmpty()) return base
+        val extra = suggestions.mapNotNull { symbols[it] }.distinct().filterNot { it in pins }
+        return if (extra.isEmpty()) base else (base.first + extra) to base.second
     }
 
     fun toggle(key: ToolKey): Toolbox {
