@@ -76,8 +76,12 @@ internal fun Modifier.keyboardPart(progress: State<Float>, incoming: Boolean = t
         val height = if (grow) (part.height * progress.value).roundToInt().coerceIn(bounds.minHeight, bounds.maxHeight) else part.height
         layout(part.width, height) {
             val p = progress.value
-            val amount = if (incoming) ((p - .16f) / .64f).coerceIn(0f, 1f) else (1f - p / .16f).coerceIn(0f, 1f)
+            val amount = when {
+                grow -> ((p - .68f) / .32f).coerceIn(0f, 1f)
+                incoming -> ((p - .16f) / .64f).coerceIn(0f, 1f)
+                else -> (1f - p / .16f).coerceIn(0f, 1f)
+            }
             // System insets already translate the bar. Keep symbols level with fixed commands.
-            if (amount > 0f) part.placeRelativeWithLayer(0, 0) { alpha = amount }
+            if (amount > 0f) part.placeRelativeWithLayer(0, (height - part.height) / 2) { alpha = amount }
         }
     }

@@ -628,7 +628,17 @@ class StudioTest {
             sample(540, 540, 540, 1f)
             sample(540, 600, 570, 1f)
             sample(600, 600, 600, 1f)
-            sample(600, 0, 300, .5f); capture("90-bottom-closing")
+            sample(600, 0, 480, .8f)
+            capture("92-bottom-double")
+            sample(600, 0, 300, .5f)
+            capture("90-bottom-closing") { image ->
+                val start = node("open-card").boundsInRoot.center.y.toInt() + (24 * host.resources.displayMetrics.density).toInt()
+                val pixels = IntArray(image.width)
+                for (y in start + 1 until image.height - 300) {
+                    image.getPixels(pixels, 0, image.width, 0, y, image.width, 1)
+                    assertTrue("clipped second row at $y", pixels.all { it == image.getPixel(0, start + 1) })
+                }
+            }
             sample(0, 0, 0, 0f); capture("91-bottom-rest")
             repeat(8) { frames(1); assertEquals(resting, node("open-card").boundsInRoot); node("18 字") }
             visible.value = true; settle(); assertEquals(1f, progress.value, .001f)
