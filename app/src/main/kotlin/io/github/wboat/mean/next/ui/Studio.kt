@@ -920,6 +920,7 @@ internal class Studio @JvmOverloads constructor(app: Application, archive: Noteb
         val safe = value.copy(automatic = value.automatic && !reset && value.mode != 0 && value.connected,
             useMemory = value.useMemory && !reset && value.mode != 0)
         Writes.submit { notebook.setPreferences(safe) }.await()
+        if (reset || safe.offline) question?.workContext = ""
         if (safe.mode != prefs.mode) {
             quiet = false
             quietAck = false

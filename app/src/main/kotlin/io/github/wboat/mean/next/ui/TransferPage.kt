@@ -75,6 +75,8 @@ private val separators = listOf("保留原始换行", "换行", "空一行", "�
     var join by remember { mutableIntStateOf(2) }
     var custom by remember { mutableStateOf("") }
     var plan by remember { mutableStateOf<ExportPlan?>(null) }
+    var includePrivate by remember(book, exporting) { mutableStateOf(false) }
+    var includeArchived by remember(book, exporting) { mutableStateOf(false) }
     // A picker result without its original in-memory preview is never applied to another book.
     var pending by remember { mutableStateOf<ExportPlan?>(null) }
     var loading by remember { mutableStateOf(false) }
@@ -224,7 +226,9 @@ private val separators = listOf("保留原始换行", "换行", "空一行", "�
                 }
             }
             item {
-                TransferHint("按书架顺序导出原文，含归档和私密章节，排除回收站。文件为 UTF-8 明文，不含历史、颜色和批注。")
+                ToggleRow("包括私密章节", includePrivate, enabled = enabled) { includePrivate = it; plan = null; message = "" }
+                ToggleRow("包括归档章节", includeArchived, enabled = enabled) { includeArchived = it; plan = null; message = "" }
+                TransferHint("按书架顺序导出原文，排除回收站。文件为 UTF-8 明文，不含历史、颜色和批注。")
                 val snapshot = plan
                 if (snapshot == null) {
                     Button(enabled = enabled && validTarget, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -234,7 +238,7 @@ private val separators = listOf("保留原始换行", "换行", "空一行", "�
                         val format = kind
                         loading = true; message = ""
                         scope.launch {
-                            try { plan = s.shelfRead { it.exportPlan(id, format, separator) } }
+                            try { plan = s.shelfRead { it.exportPlan(id, format, separator, includePrivate, includeArchived) } }
                             catch (e: CancellationException) { throw e }
                             catch (_: Exception) { message = "没有可导出的章节，或有文稿读取失败。请检查书架后重试。" }
                             finally { loading = false }

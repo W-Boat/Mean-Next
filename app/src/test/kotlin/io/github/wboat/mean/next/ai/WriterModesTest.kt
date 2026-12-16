@@ -65,10 +65,18 @@ class WriterModesTest {
         assertThrows(WriterFailure::class.java) { writerBody("m", "", "问", false, guidance = "$instruction!") }
     }
 
+    @Test fun workReferenceHasItsOwnBudgetAndNeverBecomesAnInstructionForTheNextRequest() {
+        val reference = "雾".repeat(4094) + "🌱"
+        val manual = messages(writerBody("m", "原句", "问".repeat(4096), false, reference = reference))
+        assertTrue(manual.getJSONObject(1).getString("content").endsWith(reference))
+        assertFalse(messages(writerBody("m", "", "继续", false)).toString().contains(reference))
+        assertThrows(WriterFailure::class.java) { writerBody("m", "", "问", false, reference = "$reference!") }
+    }
+
     @Test fun automaticBodyIgnoresAllManualContextAndEnforcesOneSentence() {
         val current = "春".repeat(397) + "🌱？"
         val list = messages(writerBody("m", current, "临时要求", true, kind = "改写", style = "备选",
-            parent = "旧回答", guidance = "私人偏好", automatic = true))
+            parent = "旧回答", guidance = "私人偏好", automatic = true, reference = "手选资料"))
         assertEquals(2, list.length())
         assertEquals(current, list.getJSONObject(1).getString("content"))
         assertEquals(messages(writerBody("m", current, "", false, automatic = true)).toString(), list.toString())

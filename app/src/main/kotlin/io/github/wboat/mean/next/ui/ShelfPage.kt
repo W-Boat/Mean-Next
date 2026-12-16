@@ -89,12 +89,14 @@ private val pages = linkedMapOf("books" to "书架", "search" to "全文搜索",
 @Composable internal fun ChapterDrawer(s: Studio) {
     val colors = MaterialTheme.colorScheme
     val book = s.shelf.books.find { it.id == s.shelfBook }
-    val chapters = remember(s.allHeads, s.shelf, book) { s.shelf.chapters(s.shelfBook, s.allHeads) }
+    val chapters = remember(s.allHeads, s.shelf, book) {
+        s.shelf.chapters(s.shelfBook, s.allHeads).filterNot { s.shelf.place(it.id).archived }
+    }
     val state = rememberLazyListState(chapters.indexOfFirst { it.id == s.book?.id }.coerceAtLeast(0))
     Box(Modifier.fillMaxSize().background(colors.scrim.copy(.26f)).clickable(interactionSource = null, indication = null,
         onClickLabel = "收起章节") { s.back() })
     Surface(Modifier.fillMaxHeight().fillMaxWidth(.86f).widthIn(max = 380.dp).testTag("chapter-drawer")
-        .arrive(book, -1), shadowElevation = 4.dp) {
+        .arrive(s.shelfBook, -1), shadowElevation = 4.dp) {
         Column(Modifier.padding(horizontal = 14.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(book?.title ?: "章节", Modifier.weight(1f).padding(start = 6.dp), fontSize = 20.sp,

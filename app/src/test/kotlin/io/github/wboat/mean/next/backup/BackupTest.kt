@@ -63,7 +63,7 @@ class BackupTest {
             assertEquals(before.copy(id = new), to.readVersion(new, version.key))
             val shelf = to.shelf(); val copy = shelf.books.last()
             assertEquals(b, shelf.books.first()); assertNotEquals(b.id, copy.id)
-            assertEquals(new, copy.lastRead); assertEquals(listOf(new, ""), copy.notes.map { it.source })
+            assertEquals(new, copy.lastRead); assertEquals(listOf(new), copy.notes.map { it.source })
             assertEquals(place.copy(book = copy.id, volume = copy.volumes.single().id, archived = true, trashed = 0), shelf.place(new))
         }
     }

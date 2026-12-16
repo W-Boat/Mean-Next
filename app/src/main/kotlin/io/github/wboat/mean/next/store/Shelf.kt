@@ -76,6 +76,12 @@ internal data class Shelf(
 internal fun Notebook.shelf() = readShelfRecord()?.let(Shelf::decode) ?: Shelf()
 internal fun Notebook.saveShelf(value: Shelf) {
     shelf() // A damaged or future version must never be overwritten with an empty catalog.
+    val volumes = value.books.associate { b -> b.id to b.volumes.map { it.id }.toSet() }
+    for ((id, p) in value.places) {
+        require(java.util.UUID.fromString(id).toString() == id)
+        require(p.book.isEmpty() || p.book in volumes)
+        require(p.volume.isEmpty() || p.volume in volumes[p.book].orEmpty())
+    }
     val record = value.encode()
     require(Shelf.decode(record) == value)
     writeShelfRecord(record)

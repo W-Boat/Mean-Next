@@ -138,16 +138,20 @@ internal fun safeFilename(title: String): String = title.title().map {
 
 internal data class ExportChapter(val name: String, val id: String, val hash: List<Byte>, val sample: String)
 internal data class ExportPlan(val book: Book, val kind: BookExport, val separator: String,
-    val chapters: List<ExportChapter>, val privateCount: Int, val archivedCount: Int, val sample: String) {
+    val chapters: List<ExportChapter>, val privateCount: Int, val archivedCount: Int, val sample: String,
+    val includePrivate: Boolean, val includeArchived: Boolean) {
     val filename get() = safeFilename(book.title) + "." + kind.suffix
 }
 
-internal fun Notebook.exportPlan(bookId: String, kind: BookExport, separator: String): ExportPlan {
+internal fun Notebook.exportPlan(bookId: String, kind: BookExport, separator: String,
+    includePrivate: Boolean = false, includeArchived: Boolean = false): ExportPlan {
     val shelf = shelf()
     val book = shelf.books.single { it.id == bookId }
-    val heads = shelf.chapters(bookId, list())
-    require(heads.isNotEmpty())
     val privateIds = privatePapers()
+    val heads = shelf.chapters(bookId, list()).filter {
+        (includePrivate || it.id !in privateIds) && (includeArchived || !shelf.place(it.id).archived)
+    }
+    require(heads.isNotEmpty())
     val inheritMarkdown by lazy { preferences().markdown }
     val sample = StringBuilder()
     val chapters = heads.mapIndexed { index, head ->
@@ -161,12 +165,12 @@ internal fun Notebook.exportPlan(bookId: String, kind: BookExport, separator: St
         ExportChapter(name, head.id, fingerprint(draft.text), draft.text.capped(140))
     }
     return ExportPlan(book, kind, separator, chapters, heads.count { it.id in privateIds },
-        heads.count { shelf.place(it.id).archived }, sample.toString().capped(480))
+        heads.count { shelf.place(it.id).archived }, sample.toString().capped(480), includePrivate, includeArchived)
 }
 
 // Hold only one chapter at a time. Do not export any chapter added after the preview.
 internal fun Notebook.writeExport(plan: ExportPlan, open: () -> OutputStream) {
-    require(exportPlan(plan.book.id, plan.kind, plan.separator) == plan)
+    require(exportPlan(plan.book.id, plan.kind, plan.separator, plan.includePrivate, plan.includeArchived) == plan)
     open().buffered().use { out ->
         if (plan.kind == BookExport.ZIP) {
             ZipOutputStream(out).use { zip ->

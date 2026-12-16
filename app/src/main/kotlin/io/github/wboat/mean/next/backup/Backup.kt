@@ -117,7 +117,10 @@ internal class Backup private constructor(
             val volumeIds = mutableMapOf<Pair<String, String>, String>()
             val added = books.filter { it.id in bookIds }.map { b ->
                 val volumes = b.volumes.map { v -> v.copy(id = fresh().also { volumeIds[b.id to v.id] = it }) }
-                val notes = if (b.id !in selectedBooks) emptyList() else b.notes.map { note ->
+                // A missing source must never become an unrestricted manual note.
+                val notes = if (b.id !in selectedBooks) emptyList() else b.notes.filter {
+                    it.source.isEmpty() || it.source in copies
+                }.map { note ->
                     note.copy(id = fresh(), source = copies[note.source].orEmpty())
                 }
                 b.copy(id = bookIds.getValue(b.id), volumes = volumes, notes = notes, lastRead = copies[b.lastRead].orEmpty())

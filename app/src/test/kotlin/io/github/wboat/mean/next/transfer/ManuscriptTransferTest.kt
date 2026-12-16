@@ -80,7 +80,9 @@ class ManuscriptTransferTest {
         val (first, second, third) = shelf.chapters(imported.book, db.list()).map { it.id }
         db.saveShelf(shelf.copy(places = shelf.places + mapOf(second to shelf.place(second).copy(order = 0, archived = true),
             third to shelf.place(third).copy(trashed = 123L))))
-        val plan = db.exportPlan(imported.book, BookExport.MARKDOWN, "\n---\n")
+        assertThrows(IllegalArgumentException::class.java) { db.exportPlan(imported.book, BookExport.TEXT, "") }
+        assertEquals(1, db.exportPlan(imported.book, BookExport.TEXT, "", includePrivate = true).chapters.size)
+        val plan = db.exportPlan(imported.book, BookExport.MARKDOWN, "\n---\n", true, true)
         assertEquals(2, plan.privateCount)
         assertEquals(1, plan.archivedCount)
         assertEquals("二🌱\n---\n一\r\n", plan.sample)
@@ -88,7 +90,7 @@ class ManuscriptTransferTest {
         db.writeExport(plan) { merged }
         assertEquals(plan.sample, merged.toByteArray().decodeToString())
         val zip = ByteArrayOutputStream()
-        db.writeExport(db.exportPlan(imported.book, BookExport.ZIP, "")) { zip }
+        db.writeExport(db.exportPlan(imported.book, BookExport.ZIP, "", true, true)) { zip }
         ZipInputStream(zip.toByteArray().inputStream()).use { input ->
             val names = mutableSetOf<String>()
             for (id in listOf(second, first)) {

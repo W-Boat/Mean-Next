@@ -140,7 +140,7 @@ import java.util.Date
     val date = remember(value) { DateFormat.getDateTimeInstance().format(Date(value.created)) }
     LazyColumn(Modifier.fillMaxSize().testTag("backup-preview"), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item { Text("${names.size} 本书 · ${ids.size} 篇文稿", style = MaterialTheme.typography.titleLarge) }
-        item { Text("$date\n新建私密副本，回收站稿件转为归档。已选章节自动保留所属书卷。可单独选择书籍资料，包含未选章节的相关笔记。") }
+        item { Text("$date\n新建私密副本，回收站稿件转为归档。已选章节保留所属书卷。恢复书籍资料时只带入手工资料和已选章节的笔记。") }
         item { ToggleRow("恢复历史版本", history, "容量不足时保留本机已有历史。", enabled) { history = it } }
         if (value.hasSettings) item { ToggleRow("应用写作设置与快捷栏", settings, "替换当前写作偏好，保留本机连接和隐私设置。", enabled) { settings = it } }
         item { Button({ restore(chosen, sources, history, settings) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled && (chosen.isNotEmpty() || sources.isNotEmpty() || settings)) { Text("确认恢复 · ${chosen.size} 篇 · ${sources.size} 本资料") } }

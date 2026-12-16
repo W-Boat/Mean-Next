@@ -66,7 +66,7 @@ catch (_: Exception) { null }
         LaunchedEffect(Unit) {
             val list = withContext(Dispatchers.Default) {
                 if (book.isBlank()) heads.filter { it.id == current && shelf.place(it.id).trashed == 0L }
-                else shelf.chapters(book, heads)
+                else shelf.chapters(book, heads).filterNot { shelf.place(it.id).archived }
             }
             start = readingStart(shelf, book, list, current)
             chapters = list
