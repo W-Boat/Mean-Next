@@ -59,6 +59,7 @@ internal class WriterClient {
         parent: String = "",
         guidance: String = "",
         automatic: Boolean = false,
+        reference: String = "",
     ): Flow<String> {
         val started = AtomicBoolean()
         return channelFlow<String> {
@@ -73,7 +74,7 @@ internal class WriterClient {
             val request = Request.Builder().url(url)
                 .header("Authorization", "Bearer $apiKey")
                 .header("Accept", "text/event-stream")
-                .post(writerBody(model, selected, instruction, rewrite, kind, style, parent, guidance, automatic))
+                .post(writerBody(model, selected, instruction, rewrite, kind, style, parent, guidance, automatic, reference))
                 .build()
             val call = client.newCall(request)
             try {

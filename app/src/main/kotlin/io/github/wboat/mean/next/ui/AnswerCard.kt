@@ -74,7 +74,7 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
 
 /** The handle owns resizing. Text selection, the checklist and body scroll keep their own gestures. */
 @Composable internal fun AnswerCard(s: Studio, q: Question, room: Dp, liveRoom: Density.() -> Dp, adopt: () -> Unit,
-                                   adoptTurn: (Int) -> Unit,
+                                   adoptTurn: (Int) -> Unit, adoptPortion: (String) -> Unit,
                                    conversation: @Composable (Modifier) -> Unit) {
     val colors = MaterialTheme.colorScheme
     val motion = LocalMotion.current
@@ -223,6 +223,7 @@ internal fun cardStop(stops: List<Float>, step: Int, origin: Float, distance: Fl
                     .padding(horizontal = 17.dp)) {
                     if (reviewing) {
                         AnswerOptions(s, q, motion, active, initiallyOpen = true) {
+                            PartialInk(q, active, adoptPortion)
                             InlineAction(stringResource(R.string.inline_retry), enabled = active, mark = Mark.RETRY) { s.again(q) }
                         }
                         q.history.forEachIndexed { index, previous ->

@@ -38,6 +38,7 @@ import io.github.wboat.mean.next.editor.PaperEdit
 import io.github.wboat.mean.next.store.Draft
 import io.github.wboat.mean.next.store.Notebook
 import io.github.wboat.mean.next.store.Preferences
+import io.github.wboat.mean.next.store.*
 import io.github.wboat.mean.next.text.InkRange
 import io.github.wboat.mean.next.text.Patch
 import io.github.wboat.mean.next.text.TextChange
@@ -1253,6 +1254,61 @@ class StudioTest {
             complete(q, "她停了停，才问：“他要是什么都不记得了，还是从前那个人吗？”")
             draw("20-landscape") { assertBlue(it, "complete-answer") }
             assertEquals(dialogue, native.editableText.toString())
+        }
+    }
+
+    @Test fun bookJourneyKeepsPositionsAndSeparatesTheRecycleBin() {
+        val db = notebook()
+        db.setPreferences(Preferences(motion = false))
+        val ids = List(5) { UUID.randomUUID().toString() }
+        val bookId = UUID.randomUUID().toString()
+        val titles = listOf("01　末班车", "02　旧地址", "03　灯塔", "04　回声", "删去的开头")
+        val paragraphs = listOf("她在末班车开走前赶到了南站。\n\n检票口没有人。她从大衣里摸出车票，把折起的一角抹平。",
+            "车票背面留着一个地址。\n\n雨下了一整夜。等她走到旧邮局，信箱上的名字已经看不清了。",
+            "渡船离岸，灯塔的光扫过她的眼睛。", "汽笛响了两次。她这才听见堤岸那头有人叫她。", "车票的背面。")
+        val now = System.currentTimeMillis()
+        ids.forEachIndexed { i, id -> db.save(Draft(id, paragraphs[i], 0, 0, now - i)) }
+        val book = Book(bookId, "雾中来信", listOf(Volume("v", "下卷 · 渡口")), listOf(
+            Note("n", "人物", "林秋，旧邮局最后一位投递员。"), Note("p", "地点", "南站的钟比渡口快七分钟。")))
+        db.saveShelf(Shelf(listOf(book), ids.mapIndexed { i, id -> id to Place(bookId, if (i in 2..3) "v" else "",
+            titles[i], i, favorite = i == 0, trashed = if (i == 4) now else 0L) }.toMap()))
+        db.setLastId(ids.first())
+        render {
+            touch("paper-library")
+            awaitNode("chapter-drawer")
+            draw("98-chapters")
+            touch("管理本书")
+            awaitNode("chapter-${ids[0]}")
+            draw("99-book")
+            touch("连续阅读")
+            awaitNode("read-controls")
+            draw("100-reading")
+            touch("shelf-back")
+            touch("作品资料")
+            awaitNode("work-notes")
+            draw("101-notes")
+            fun page(name: String, tag: String, shot: String) {
+                app.shelfPage = name
+                awaitNode(tag)
+                draw(shot)
+            }
+            page("backup", "backup-page", "102-backup")
+            page("transfer", "transfer-pick", "103-transfer")
+            touch("transfer-export")
+            draw("104-output")
+            page("trash", "trash-page", "105-trash")
+            assertEquals(4, app.heads.size)
+            app.shelfPage = "search"
+            awaitNode("search-body")
+            assertTrue(node("search-body").config[SemanticsActions.SetText].action!!(AnnotatedString("车票")))
+            awaitNode("search-hit-${ids[1]}")
+            draw("106-search")
+            app.openAt(ids[1], 0, 2)
+            await { !app.blocked }
+            settle()
+            assertEquals(ids[1], app.book!!.id)
+            assertEquals(2, app.book!!.end)
+            draw("107-locate")
         }
     }
 

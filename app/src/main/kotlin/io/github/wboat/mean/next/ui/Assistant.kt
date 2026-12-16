@@ -88,6 +88,7 @@ internal fun requestSummary(s: Studio, q: Question): String {
         p.offline -> app.getString(R.string.inline_offline)
         !p.connected -> app.getString(R.string.inline_no_model)
         else -> buildList {
+            if (q.workContext.isNotEmpty()) add("附本次作品资料")
             if (s.privatePaper || p.mode == 0) add(app.getString(R.string.inline_once))
             if (q.parent.isNotBlank() && s.sensing) add(app.getString(R.string.inline_with_answer))
             if (!q.continuous && !q.quick && s.guidance.isNotBlank()) add(app.getString(R.string.inline_with_prefs))
@@ -121,6 +122,7 @@ internal fun requestSummary(s: Studio, q: Question): String {
                 else -> stringResource(R.string.inline_kind_instruction, q.kind)
             }
             val parts = mutableListOf(instruction)
+            if (q.workContext.isNotEmpty()) parts.add("本次作品资料")
             if (q.includeQuote && q.quote.isNotBlank()) parts.add(stringResource(R.string.inline_original))
             if (q.parent.isNotBlank() && s.sensing) parts.add(stringResource(R.string.inline_selected_answer))
             if (guidance.isNotBlank()) parts.add(stringResource(R.string.inline_prefs))
@@ -140,6 +142,8 @@ internal fun requestSummary(s: Studio, q: Question): String {
             Text(q.parent, style = passageStyle(s), color = MaterialTheme.colorScheme.primary)
         }
         if (guidance.isNotBlank()) InlineNote(guidance)
+        if (!q.quietOnly && !q.unsupported && p.connected && !p.offline && !q.quick && !q.auto && !q.continuous && s.sensing)
+            WorkContext(s, q)
         if (!q.rewrite) ChoiceStrip(kinds, q.kind) { kind ->
             modify { q.kind = kind; q.error = "" }
         }

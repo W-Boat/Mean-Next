@@ -53,7 +53,7 @@ import kotlin.math.roundToInt
 
 @Composable internal fun Inline(
     s: Studio, q: Question, onAdopt: () -> Unit, onLiteral: () -> Unit, onKeep: () -> Unit,
-    modifier: Modifier = Modifier, onSaveTurn: (Int) -> Unit = {},
+    modifier: Modifier = Modifier, onSaveTurn: (Int) -> Unit = {}, onPortion: (String) -> Unit = {},
 ) = key(q) {
     val p = s.prefs
     val motion = p.motion && LocalMotion.current && ValueAnimator.areAnimatorsEnabled()
@@ -131,7 +131,7 @@ import kotlin.math.roundToInt
                             if (q.continuous && q.input.isNotBlank()) TurnPrompt(q.input, body)
                             StreamingAnswer(q, body, motion && p.breathe)
                         }
-                        q.complete -> Replies(s, q, body, motion, closing, onAdopt, ::close)
+                        q.complete -> Replies(s, q, body, motion, closing, onAdopt, onPortion, ::close)
                         q.auto && !s.expanded -> Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                             PartnerPen(motion && p.breathe)
                             val ask = stringResource(R.string.inline_ask)
@@ -556,7 +556,7 @@ internal class InstructionEdit(context: Context, preparedFont: Typeface? = null)
 }
 
 @Composable private fun Replies(
-    s: Studio, q: Question, body: TextStyle, motion: Boolean, closing: Boolean, onAdopt: () -> Unit, close: (Boolean) -> Unit,
+    s: Studio, q: Question, body: TextStyle, motion: Boolean, closing: Boolean, onAdopt: () -> Unit, onPortion: (String) -> Unit, close: (Boolean) -> Unit,
 ) {
     val options = q.options.ifEmpty { listOf(q.answer) }
     val pick = q.pick.coerceIn(options.indices)
@@ -584,6 +584,7 @@ internal class InstructionEdit(context: Context, preparedFont: Typeface? = null)
             }
         }
         AnswerOptions(s, q, motion, enabled, overflow = { active ->
+            PartialInk(q, active) { portion -> act(pick) { onPortion(portion) } }
             InlineAction(stringResource(R.string.inline_retry), Modifier.testTag("inline-retry"), active, mark = Mark.RETRY) { act(pick) { s.again(q) } }
             if (!q.docked && q.options.isEmpty()) IconCommand(Mark.CARD, "在底卡中查看", Modifier.testTag("inline-card"), active) { s.openCard() }
             if (q.continuous) InlineAction(stringResource(R.string.inline_end), enabled = active, mark = Mark.CLOSE) { act(pick) { close(false) } }

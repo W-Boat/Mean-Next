@@ -149,8 +149,8 @@ private fun PaperHost.syncStyle(
         onDispose { if (s.deskHost === binding) s.deskHost = null }
     }
     fun commit(action: () -> Patch?) { if (ready() != null) action()?.let(::applyPatch) }
-    fun adopt(q: Question, turn: Int = -1) {
-        if (ready() != null) s.protectAndAdopt(q, turn, ::applyPatch)
+    fun adopt(q: Question, turn: Int = -1, portion: String? = null) {
+        if (ready() != null) s.protectAndAdopt(q, turn, portion, ::applyPatch)
     }
     fun watch() {
         s.pause { current()?.let { it.isFocused && it.hasWindowFocus() && !it.composing && it.allowsCompanion() && !s.toolsOpen } == true }
@@ -199,7 +199,10 @@ private fun PaperHost.syncStyle(
         }
         host.active = inline
     }
-    BoxWithConstraints(Modifier.fillMaxSize().onPreviewKeyEvent { e ->
+    val chapter = s.shelf.place(m.id).book.isNotEmpty()
+    fun library() { setKeyboardVisible(false); s.library(page = if (chapter && !inline) "drawer" else "") }
+    BoxWithConstraints(Modifier.fillMaxSize().shelfSwipe(chapter && s.shelf.edge && !inline && !s.hasSelection &&
+        !s.blocked && !s.toolsOpen && desk.isEmpty() && s.route == Route.PAPER, ::library).onPreviewKeyEvent { e ->
         if (s.blocked || current()?.composing == true || s.connecting || desk.isNotEmpty()) false
         else if (!inline && s.toolShortcut?.invoke(e) == true) true
         else if (q != null && q.viewing >= 0) false
@@ -232,7 +235,8 @@ private fun PaperHost.syncStyle(
                 exit = shrinkVertically(tween(duration, easing = Settle), shrinkTowards = Alignment.Top) + fadeOut(tween(duration / 2))) {
                 Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 7.dp)
                     .keyboardGesture(::setKeyboardVisible), verticalAlignment = Alignment.CenterVertically) {
-                    IconCommand(Mark.BOOK, stringResource(R.string.desk_library), enabled = !s.blocked) { setKeyboardVisible(false); s.library() }
+                    IconCommand(Mark.BOOK, if (chapter && !inline) "本书章节" else stringResource(R.string.desk_library),
+                        Modifier.testTag("paper-library"), enabled = !s.blocked, onClick = ::library)
                     Spacer(Modifier.weight(1f))
                     if (inline) {
                         Box(Modifier.keyboardPart(reveal)) {
@@ -412,7 +416,7 @@ private fun PaperHost.syncStyle(
                         if (s.connecting) Column(line.verticalScroll(rememberScrollState()).testTag("inline-connection")) {
                             InlineConnection(p, s.blocked, s::savePrefs, s::closeConnection)
                         } else Inline(s, q, { adopt(q) }, { commit { s.keep(q, true) } },
-                            { commit { s.keep(q, false) } }, line, onSaveTurn = { adopt(q, it) })
+                            { commit { s.keep(q, false) } }, line, onSaveTurn = { adopt(q, it) }, onPortion = { adopt(q, portion = it) })
                     } else if (desk.isEmpty() && !s.typing && !s.privatePaper && q == null && (s.presence || s.quietAck || p.mode == 2 && !ime)) {
                         val inView by remember(density, top) { derivedStateOf {
                             val y = host.bottom + with(density) { head.toPx() }
@@ -442,9 +446,9 @@ private fun PaperHost.syncStyle(
                 if (docked && q != null) key(q) {
                     AnswerCard(s, q, cardSpace(room), {
                         cardSpace(available - (imeInsets.getBottom(this) - bars.getBottom(this)).coerceAtLeast(0).toDp())
-                    }, { adopt(q) }, { adopt(q, it) }) { modifier ->
+                    }, { adopt(q) }, { adopt(q, it) }, { adopt(q, portion = it) }) { modifier ->
                         Inline(s, q, { adopt(q) }, { commit { s.keep(q, true) } },
-                            { commit { s.keep(q, false) } }, modifier, onSaveTurn = { adopt(q, it) })
+                            { commit { s.keep(q, false) } }, modifier, onSaveTurn = { adopt(q, it) }, onPortion = { adopt(q, portion = it) })
                     }
                 } else if (desk.isNotEmpty() && !inline) DeskPanel(s, m,
                     Modifier.heightIn(max = (room - if (tight) 52.dp else 142.dp).coerceIn(72.dp, 400.dp)),

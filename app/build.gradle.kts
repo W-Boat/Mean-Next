@@ -11,8 +11,20 @@ android {
         applicationId = "io.github.wboat.mean.next"
         minSdk = 34
         targetSdk = 37
-        versionCode = 6
-        versionName = "0.4.0-alpha01"
+        versionCode = 7
+        versionName = "0.4.0"
+    }
+    // Optional, owner-managed QA certificate. Fail closed on partial configuration.
+    val qa = listOf("MEAN_TEST_STORE", "MEAN_TEST_PASSWORD", "MEAN_TEST_ALIAS", "MEAN_TEST_KEY_PASSWORD")
+        .map { providers.environmentVariable(it).orNull.orEmpty() }
+    if (qa.any { it.isNotEmpty() }) {
+        require(qa.all { it.isNotBlank() }) { "Incomplete Mean test signing configuration" }
+        signingConfigs.getByName("debug") {
+            storeFile = file(qa[0])
+            storePassword = qa[1]
+            keyAlias = qa[2]
+            keyPassword = qa[3]
+        }
     }
     buildTypes {
         create("performance") {

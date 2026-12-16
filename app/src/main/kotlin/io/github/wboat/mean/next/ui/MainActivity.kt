@@ -104,7 +104,8 @@ class MainActivity : ComponentActivity() {
         val safe = if (s.route == Route.PAPER && s.book != null)
             WindowInsets.systemBars.union(WindowInsets.displayCutout) else WindowInsets.safeDrawing
         Box(Modifier.fillMaxSize().windowInsetsPadding(safe), contentAlignment = Alignment.TopCenter) {
-            val route = s.route
+            val drawer = s.route == Route.LIBRARY && s.shelfPage == "drawer"
+            val route = if (drawer) Route.PAPER else s.route
             val depth = when (route) {
                 Route.PAPER -> 0
                 Route.LIBRARY, Route.PARTNER -> 1
@@ -130,7 +131,12 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else when (route) {
-                    Route.PAPER -> key(m.id) { Writing(s, m) }
+                    Route.PAPER -> key(m.id) {
+                        Box(Modifier.fillMaxSize()) {
+                            Writing(s, m)
+                            if (drawer) ChapterDrawer(s)
+                        }
+                    }
                     Route.LIBRARY -> Library(s, ::leave)
                     Route.SETTINGS, Route.CONNECTION, Route.PARTNER -> Settings(s.prefs, s.route == Route.CONNECTION, s.blocked,
                         { value -> focus.clearFocus(); keyboard?.hide(); s.savePrefs(value) }, ::leave,

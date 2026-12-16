@@ -47,7 +47,7 @@ jobs:
         if: failure()
         run: |
           find app/build -name 'SettingsKt.class' -path '*/mean/next/settings/*' -exec javap -private '{}' \;
-      - name: 校验 0.4.0 Alpha 1 的写作、改稿及恢复场景
+      - name: 校验 0.4.0 的写作、改稿及恢复场景
         shell: bash
         run: |
           set -euo pipefail
@@ -74,6 +74,7 @@ jobs:
             87-restored 88-first-preedit 89-first-commit
             90-bottom-closing 91-bottom-rest 92-bottom-double
             93-ink-stream 94-ink-actions 95-ink-applied 96-ink-undone 97-ink-night
+            98-chapters 99-book 100-reading 101-notes 102-backup 103-transfer 104-output 105-trash 106-search 107-locate
           )
           printf 'scene\tcreated_utc\tcommit\trun\tattempt\tsha256\n' > provenance.tsv
           for name in "${scenes[@]}"; do
@@ -107,6 +108,8 @@ jobs:
             '92-bottom-double 90-bottom-closing'
             '93-ink-stream 30-between-paragraphs' '30-between-paragraphs 94-ink-actions'
             '94-ink-actions 95-ink-applied' '95-ink-applied 96-ink-undone'
+            '98-chapters 99-book' '99-book 100-reading' '100-reading 101-notes' '101-notes 102-backup'
+            '102-backup 103-transfer' '103-transfer 104-output' '104-output 105-trash' '105-trash 106-search' '106-search 107-locate'
           )
           for pair in "${transitions[@]}"; do
             read -r before after <<< "$pair"
@@ -121,14 +124,31 @@ jobs:
           name: MeanNext-scenes-${{ github.sha }}
           path: app/build/reports/mean-next/*.png
           if-no-files-found: warn
+      - name: 准备可选的固定测试证书
+        if: github.ref == 'refs/heads/main'
+        env:
+          STORE: ${{ secrets.MEAN_TEST_STORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$STORE" ]]; then
+            umask 077
+            printf '%s' "$STORE" | base64 --decode > "$RUNNER_TEMP/mean-qa.jks"
+            echo "MEAN_TEST_STORE=$RUNNER_TEMP/mean-qa.jks" >> "$GITHUB_ENV"
+          fi
       - run: bash gradlew :app:assembleDebug --max-workers=2
+        if: github.ref == 'refs/heads/main'
+        env:
+          MEAN_TEST_PASSWORD: ${{ secrets.MEAN_TEST_PASSWORD }}
+          MEAN_TEST_ALIAS: ${{ secrets.MEAN_TEST_ALIAS }}
+          MEAN_TEST_KEY_PASSWORD: ${{ secrets.MEAN_TEST_KEY_PASSWORD }}
       - name: 核对独立包
         run: |
           set -euo pipefail
           cd app/build/outputs/apk/debug
           test "$(apkanalyzer manifest application-id app-debug.apk)" = io.github.wboat.mean.next
-          test "$(apkanalyzer manifest version-name app-debug.apk)" = 0.4.0-alpha01
-          test "$(apkanalyzer manifest version-code app-debug.apk)" = 6
+          test "$(apkanalyzer manifest version-name app-debug.apk)" = 0.4.0
+          test "$(apkanalyzer manifest version-code app-debug.apk)" = 7
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs app-debug.apk > certificate.txt
           echo "$GITHUB_SHA" > COMMIT
           sha256sum app-debug.apk > SHA256SUMS
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
@@ -137,6 +157,11 @@ jobs:
           path: app/build/outputs/apk/debug/
           if-no-files-found: error
       - name: 构建独立性能试写包，核对优化配置和测试签名
+        if: github.ref == 'refs/heads/main'
+        env:
+          MEAN_TEST_PASSWORD: ${{ secrets.MEAN_TEST_PASSWORD }}
+          MEAN_TEST_ALIAS: ${{ secrets.MEAN_TEST_ALIAS }}
+          MEAN_TEST_KEY_PASSWORD: ${{ secrets.MEAN_TEST_KEY_PASSWORD }}
         run: |
           set -euo pipefail
           bash gradlew :app:assemblePerformance --max-workers=2
@@ -144,16 +169,20 @@ jobs:
           cd app/build/outputs/apk/performance
           apk=app-performance.apk
           test "$(apkanalyzer manifest application-id "$apk")" = io.github.wboat.mean.next.performance
-          test "$(apkanalyzer manifest version-name "$apk")" = 0.4.0-alpha01
-          test "$(apkanalyzer manifest version-code "$apk")" = 6
+          test "$(apkanalyzer manifest version-name "$apk")" = 0.4.0
+          test "$(apkanalyzer manifest version-code "$apk")" = 7
           test "$(apkanalyzer manifest debuggable "$apk")" = false
           apkanalyzer manifest print "$apk" > manifest.txt
           grep -q 'android:shell="true"' manifest.txt
           unzip -p "$apk" assets/dexopt/baseline.prof > baseline.prof
           test -s baseline.prof
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$apk" > certificate.txt
+          diff <(grep 'certificate SHA-256 digest:' ../debug/certificate.txt) <(grep 'certificate SHA-256 digest:' certificate.txt)
           echo "$GITHUB_SHA" > COMMIT
           sha256sum "$apk" > SHA256SUMS
+      - name: 清理临时密钥文件
+        if: always()
+        run: rm -f -- "$RUNNER_TEMP/mean-qa.jks"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
           name: MeanNext-performance-${{ github.sha }}

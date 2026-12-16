@@ -139,6 +139,10 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
 )
 
 @Composable internal fun Library(s: Studio, back: () -> Unit) {
+    if (s.shelfPage.isNotEmpty() && s.historyId == null) {
+        ShelfPage(s, back)
+        return
+    }
     var query by remember { mutableStateOf("") }
     var order by rememberSaveable { mutableStateOf(DraftOrder.RECENT) }
     var filter by rememberSaveable { mutableStateOf(DraftFilter.ALL) }
@@ -294,6 +298,7 @@ private fun selectionSaver(heads: List<Head>) = listSaver<DraftSelection, String
             }
         }
     }
+    if (!selection.active && query.isEmpty()) ShelfLinks(s, ::finishSearch)
     LazyColumn(Modifier.fillMaxWidth().weight(1f), state = state, contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp)) {
         if (damaged > 0) item(key = "damage", contentType = "message") {
             Text(stringResource(R.string.library_damaged, damaged), color = colors.error,

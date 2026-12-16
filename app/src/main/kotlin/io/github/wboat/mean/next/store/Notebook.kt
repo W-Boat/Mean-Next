@@ -265,6 +265,20 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
 
     fun protect(draft: Draft, reason: String) = storeVersion(draft, reason, checkpoint = false)
 
+    /** Imports never evict a local recovery point, even for another book. */
+    fun restoreVersion(draft: Draft, reason: String, time: Long): Boolean {
+        val id = checkedId(draft.id)
+        require(draft.format in -1..1 && draft.validPosition() && draft.validInk())
+        val files = snapshots()
+        if (files.count { it.id == id } >= VERSIONS_PER_PAPER || draft.text.length + draft.inkBytes() > HISTORY_BYTES) return false
+        val target = Snapshot(history, id, UUID.randomUUID().toString())
+        val record = encodeDraft(target.name, draft, JSONObject().put("reason", reason.prefix(80)).put("time", time))
+        if (files.sumOf { it.file.length() } + record.prefix.size + record.body.size > HISTORY_BYTES) return false
+        write(target.file, record.prefix, record.body)
+        check(readVersion(id, target.key) == draft)
+        return true
+    }
+
     /** A bulk edit must wait for this exact revision to be recoverable, even for an empty paper. */
     fun checkpoint(draft: Draft) = storeVersion(draft, CHECKPOINT_REASON, checkpoint = true)
 
@@ -385,6 +399,23 @@ internal class Notebook(directory: File, keyProvider: (File) -> SecretKey) {
     fun setLastId(id: String) {
         lastId()
         writeSetting("last", checkedId(id))
+    }
+
+    internal fun readShelfRecord() = readSetting("shelf-v1")
+    internal fun writeShelfRecord(value: String) = writeSetting("shelf-v1", value)
+
+    internal fun eraseDraft(id: String) {
+        checkedId(id)
+        if (lastId() == id) AtomicFile(File(root, "last")).delete()
+        for (snapshot in snapshots().filter { it.id == id }) {
+            AtomicFile(snapshot.file).delete()
+            check(!snapshot.file.present())
+        }
+        for (suffix in listOf("position", "draft")) {
+            val file = File(root, "$id.$suffix")
+            AtomicFile(file).delete()
+            check(!file.present())
+        }
     }
 
     private fun readSetting(name: String): String? {
