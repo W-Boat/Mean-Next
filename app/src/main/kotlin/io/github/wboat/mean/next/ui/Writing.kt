@@ -1,6 +1,6 @@
 package io.github.wboat.mean.next.ui
 
-import android.view.inputmethod.InputMethodManager
+import android.view.WindowInsets.Type
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
@@ -82,8 +82,8 @@ private class PaperHost {
         } else {
             view.cancelKeyboard()
             s.question?.let(s::pauseChat)
-            keyboard?.hide()
-            view.context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(view.windowToken, 0)
+            // One dismissal for the whole window, including the inline instruction editor.
+            view.windowInsetsController?.hide(Type.ime()) ?: keyboard?.hide()
         }
     }
     fun ready(): PaperEdit? {

@@ -26,6 +26,7 @@ import io.github.wboat.mean.next.text.Target as Passage
 import io.github.wboat.mean.next.text.InkRange
 import io.github.wboat.mean.next.text.TextChange
 import io.github.wboat.mean.next.revision.RevisionCache
+import io.github.wboat.mean.next.tools.Toolbox
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import java.util.UUID
@@ -143,6 +144,7 @@ private class PreparedPaper(val draft: Draft?, prefs: Preferences) {
 private class Restored(
     val options: Result<Preferences>, val recent: Result<String?>, val draft: Result<Draft?>,
     val ids: Result<Set<String>>, val learned: Result<CompanionMind>, val paper: PreparedPaper, val font: Typeface?,
+    val toolbar: Toolbox?,
 )
 
 internal class Studio @JvmOverloads constructor(app: Application, archive: Notebook? = null,
@@ -150,6 +152,8 @@ internal class Studio @JvmOverloads constructor(app: Application, archive: Noteb
     // Context.noBackupFilesDir can create directories. Resolve it on first queued access.
     private val notebook by lazy { archive ?: Notebook(app) }
     var pageFont: Typeface? = null
+        private set
+    var restoredToolbar: Toolbox? = null
         private set
     private val client by lazy { WriterClient() }
     var route by mutableStateOf(Route.PAPER)
@@ -300,7 +304,8 @@ internal class Studio @JvmOverloads constructor(app: Application, archive: Noteb
             val p = settings.getOrNull() ?: Preferences(offline = true)
             val font = if (p.serif) getApplication<Application>().resources.getFont(R.font.mean_page) else null
             Restored(settings, latest, attempt, runCatching { notebook.privatePapers() },
-                runCatching { CompanionMind(notebook.loadMind()) }, PreparedPaper(attempt.getOrNull(), p), font)
+                runCatching { CompanionMind(notebook.loadMind()) }, PreparedPaper(attempt.getOrNull(), p), font,
+                p.toolbar.takeIf { it.isNotBlank() }?.let { Toolbox.decode(it) })
         }.await()
         prefs = restored.options.getOrNull() ?: Preferences(offline = true)
         rememberLast = restored.recent.isSuccess
@@ -309,6 +314,7 @@ internal class Studio @JvmOverloads constructor(app: Application, archive: Noteb
         mindUnknown = restored.learned.isFailure
         mind = restored.learned.getOrNull() ?: CompanionMind()
         pageFont = restored.font
+        restoredToolbar = restored.toolbar
         install(restored.paper)
         message = listOfNotNull(
             if (restored.options.isFailure) "设置不可读，已进入离线模式。" else null,
@@ -774,6 +780,7 @@ internal class Studio @JvmOverloads constructor(app: Application, archive: Noteb
             dismissQuestion()
             seenRevision = -1
         }
+        if (safe.toolbar != prefs.toolbar) restoredToolbar = null
         prefs = safe
         if (connecting && safe.connected) question?.let { if (it.quick && it.quote.isNotBlank()) it.error = "" }
         connecting = false
@@ -788,6 +795,7 @@ internal class Studio @JvmOverloads constructor(app: Application, archive: Noteb
     fun saveToolbar(value: String, rows: Int = prefs.toolRows) {
         if (value.length > 64_000 || blocked) { message = "快捷栏暂时未保存，请稍后重试。"; return }
         val next = prefs.copy(toolbar = value, strip = rows > 0, toolRows = rows.coerceIn(0, 2))
+        restoredToolbar = null
         prefs = next
         val write = Writes.submit { notebook.setPreferences(next) }
         viewModelScope.launch {

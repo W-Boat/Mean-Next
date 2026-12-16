@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.key.KeyEvent
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.platform.testTag
@@ -64,8 +65,8 @@ private fun LazyListState.numbered(): List<Any> {
     val resources = LocalResources.current
     val context = LocalContext.current
     val prefs = s.prefs
-    val tools = remember(prefs.toolbar) {
-        val saved = Toolbox.decode(prefs.toolbar)
+    val tools = remember(s, prefs.toolbar) {
+        val saved = s.restoredToolbar ?: Toolbox.decode(prefs.toolbar)
         // Undo is always present at the leading edge. It no longer occupies a movable slot.
         saved.pins.firstOrNull { it.command == Command.UNDO }?.let { saved.toggle(it) } ?: saved
     }
@@ -106,23 +107,25 @@ private fun LazyListState.numbered(): List<Any> {
         if (host.ready() != null) { alt = false; original = item; draft = true }
     }
     key(m) {
-        val first = rememberLazyListState()
-        val second = rememberLazyListState()
-        val panel = rememberPanelState()
+        val panel = remember { lazy(LazyThreadSafetyMode.NONE) { PanelState() } }
         // Defer subcomposing the hidden keys until the paper has had its first frame.
         // An already visible keyboard or hardware shortcut always takes priority.
         var prepared by remember { mutableStateOf(false) }
-        LaunchedEffect(Unit) { withFrameNanos { }; prepared = true }
+        if (count > 0 && !prepared) LaunchedEffect(Unit) { withFrameNanos { }; prepared = true }
         Box(modifier.fillMaxWidth().heightIn(max = maxHeight).background(MaterialTheme.colorScheme.surface)) {
             val rows = visibleRows(count, landscape, maxHeight >= if (expanded) 196.dp else 98.dp)
             val tight = maxHeight < 150.dp
             val show = rows > 0 && (ime || alt) && !draft
             val mountStrip = !draft && rows > 0 && (prepared || show)
+            // A one-row paper never needs a second lazy list. Keep the first list alive
+            // across IME changes, including when a template temporarily covers it.
+            val first = if (prepared || show) rememberLazyListState() else null
             val progress = if (alt || expanded || draft || rows == 0) rememberUpdatedState(if (show) 1f else 0f) else reveal
             val needStatus by remember(progress) { derivedStateOf { progress.value < 1f } }
             val suggestions = s.suggestions
             // Never scroll to the beginning for a suggestion. Keep the user's pinned keys anchored.
             val pins = remember(tools, rows, suggestions) { tools.displayRows(rows, suggestions) }
+            val second = if (first != null && count == 2) rememberLazyListState() else null
             val last = if (pins.second.isEmpty()) first else second
             val lastKeys = pins.second.ifEmpty { pins.first }
             val shortcuts: (KeyEvent) -> Boolean = handle@{ event ->
@@ -135,7 +138,7 @@ private fun LazyListState.numbered(): List<Any> {
                 }
                 if (!e.isAltPressed || e.isCtrlPressed || e.isMetaPressed || e.isShiftPressed || !show) return@handle false
                 val index = shortcutIndex(e.keyCode) ?: return@handle false
-                val id = last.numbered().getOrNull(index) ?: return@handle false
+                val id = last?.numbered()?.getOrNull(index) ?: return@handle false
                 val item = lastKeys.firstOrNull { it.id == id } ?: return@handle false
                 if (down && e.repeatCount == 0) use(item)
                 true
@@ -153,7 +156,7 @@ private fun LazyListState.numbered(): List<Any> {
                     host.clearFields()
                 }
             }
-            val numbers by remember(last) { derivedStateOf { last.numbered() } }
+            val numbers by remember(last) { derivedStateOf { last?.numbered().orEmpty() } }
             val keyboard = rememberUpdatedState(ime)
             val useNow by rememberUpdatedState<(ToolKey) -> Unit>(::use)
             val pinNow by rememberUpdatedState<(ToolKey) -> Unit>(::pin)
@@ -168,9 +171,9 @@ private fun LazyListState.numbered(): List<Any> {
                     if (host.filling && !draft) IconCommand(Mark.ARROW, stringResource(R.string.tool_next), Modifier.testTag("template-next"), primary = true) { host.next() }
                     Box(Modifier.weight(1f).height(48.dp)) {
                         if (needStatus) status(Modifier.fillMaxSize().keyboardPart(progress, incoming = false))
-                        if (mountStrip) Row(Modifier.fillMaxSize().keyboardPart(progress), verticalAlignment = Alignment.CenterVertically) {
+                        if (mountStrip && first != null) Row(Modifier.fillMaxSize().keyboardPart(progress), verticalAlignment = Alignment.CenterVertically) {
                             buttons.Key(editing[Command.UNDO.ordinal], compact = true)
-                            Spacer(Modifier.width(1.dp).height(15.dp).background(colors.outlineVariant))
+                            Spacer(Modifier.width(with(LocalDensity.current) { 1.toDp() }).height(13.dp).background(colors.outlineVariant))
                             if (pins.first.isNotEmpty()) Strip(first, pins.first, buttons, if (alt && first === last) numbers else emptyList(), Modifier.weight(1f))
                             else status(Modifier.weight(1f))
                         }
@@ -201,14 +204,14 @@ private fun LazyListState.numbered(): List<Any> {
                         toggle()
                     }
                 }
-                if (mountStrip && pins.second.isNotEmpty()) Strip(second, pins.second, buttons, if (alt) numbers else emptyList(),
+                if (mountStrip && second != null && pins.second.isNotEmpty()) Strip(second, pins.second, buttons, if (alt) numbers else emptyList(),
                     Modifier.fillMaxWidth().keyboardPart(progress, grow = true))
                 if (expanded) Box(Modifier.fillMaxWidth().heightIn(max = if (ime) 244.dp else 312.dp)
                     .padding(horizontal = 8.dp).testTag("tool-panel").arrive(draft, if (draft) 1 else 0)) {
                     if (draft) TemplateEditor(original, tools, { draft = false }) { item ->
                         val base = if (count == 2 && tools.split == null) tools.copy(split = tools.boundary) else tools
                         if (save(base.update(original, item))) draft = false
-                    } else ToolPanel(panel, buttons, rows, count, { extend = !extend }, ::edit, ::save, if (show) null else toggle) {
+                    } else ToolPanel(panel.value, buttons, rows, count, { extend = !extend }, ::edit, ::save, if (show) null else toggle) {
                         if (host.ready() != null) { s.toolsOpen = false; s.ask(false, quick = true) }
                     }
                 }

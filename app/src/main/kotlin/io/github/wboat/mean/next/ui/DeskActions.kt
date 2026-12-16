@@ -118,10 +118,16 @@ internal class DeskHost(private val current: () -> PaperEdit?, private val deliv
     val values = remember(m, s.deskRevision, s.selectionRevision, s.typing, p.punctuation, p.englishWords, p.count) {
         if (s.typing || !p.count) null else m.counts(p.punctuation, p.englishWords)
     }
+    // A restored paper and a returning status row are not new save events.
+    val saving = s.saving
+    var slowWrite by remember(m) { mutableStateOf(false) }
     var justSaved by remember(m) { mutableStateOf(false) }
-    LaunchedEffect(s.saving) {
-        justSaved = s.saving == SaveState.SAVED
-        if (justSaved) { delay(1600); justSaved = false }
+    LaunchedEffect(m, saving) {
+        val acknowledged = slowWrite && saving == SaveState.SAVED
+        slowWrite = false
+        justSaved = acknowledged
+        if (saving == SaveState.WRITING) { delay(250); slowWrite = true }
+        else if (acknowledged) { delay(1600); justSaved = false }
     }
     Row(modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = stringResource(R.string.desk_stats)) {
         s.openDesk("counts")
@@ -130,8 +136,8 @@ internal class DeskHost(private val current: () -> PaperEdit?, private val deliv
         val info = buildList {
             if (values != null && m.length > 0) add(if (s.hasSelection) stringResource(R.string.desk_selection, values.selected)
                 else stringResource(R.string.desk_words, values.total))
-            if (s.saving == SaveState.WRITING) add(stringResource(R.string.desk_saving))
-            else if (justSaved && m.length > 0) add(stringResource(R.string.desk_saved))
+            if (slowWrite && saving == SaveState.WRITING) add(stringResource(R.string.desk_saving))
+            else if (justSaved && saving == SaveState.SAVED && m.length > 0) add(stringResource(R.string.desk_saved))
         }
         if (info.isNotEmpty()) Text(info.joinToString(" · "), color = colors.onSurfaceVariant, fontSize = 13.sp, maxLines = 2)
     }

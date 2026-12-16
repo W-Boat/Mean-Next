@@ -586,6 +586,58 @@ class StudioTest {
         }
     }
 
+    @Test fun bottomBarTracksPhysicalReversalWithoutReplayingSaveOrFloatingMotion() {
+        val archive = notebook()
+        val id = UUID.randomUUID().toString()
+        val source = "候车室的钟慢了七分钟。\n她把票角捋平。\n"
+        val custom = requireNotNull(io.github.wboat.mean.next.tools.Toolbox(split = 6).encode())
+        archive.save(Draft(id, source, source.length, source.length, 123456L))
+        archive.setPreferences(Preferences(toolRows = 2, toolbar = custom))
+        archive.setLastId(id)
+        val heights = mutableStateOf(Triple(0, 0, 0))
+        val visible = mutableStateOf(false)
+        lateinit var progress: androidx.compose.runtime.State<Float>
+        render(studio(), content = { s ->
+            MotionFeedback(true) {
+                val (from, to, now) = heights.value
+                val ime = WindowInsets(bottom = now)
+                progress = keyboardReveal(visible.value, ime, WindowInsets(bottom = from), WindowInsets(bottom = to), WindowInsets(bottom = 0))
+                androidx.compose.material3.Surface { Writing(s, requireNotNull(s.book), progress, ime) }
+            }
+        }) {
+            val paper = native
+            val resting = node("open-card").boundsInRoot
+            assertEquals(6, app.restoredToolbar?.split)
+            node("18 字")
+            touch("paper", settleAfter = false)
+            fun sample(from: Int, to: Int, now: Int, expected: Float): Float {
+                heights.value = Triple(from, to, now); visible.value = to > 0
+                frames(3)
+                assertEquals("$from / $to / $now", expected, progress.value, .001f)
+                val rect = node("open-card").boundsInRoot
+                assertEquals(resting.left, rect.left, .5f)
+                assertEquals(resting.top - now - 48f * host.resources.displayMetrics.density * expected, rect.top, 1f)
+                assertSame(paper, native); assertTrue(paper.isFocused)
+                assertEquals(source, paper.editableText.toString())
+                return rect.top
+            }
+            val mid = sample(0, 540, 324, .6f)
+            assertEquals(mid, sample(324, 0, 324, .6f), .5f)
+            sample(324, 0, 216, .4f)
+            sample(216, 540, 216, .4f)
+            sample(540, 540, 540, 1f)
+            sample(540, 600, 570, 1f)
+            sample(600, 600, 600, 1f)
+            sample(600, 0, 300, .5f); capture("90-bottom-closing")
+            sample(0, 0, 0, 0f); capture("91-bottom-rest")
+            repeat(8) { frames(1); assertEquals(resting, node("open-card").boundsInRoot); node("18 字") }
+            visible.value = true; settle(); assertEquals(1f, progress.value, .001f)
+            visible.value = false; settle(); assertEquals(0f, progress.value, .001f)
+            assertEquals(resting, node("open-card").boundsInRoot)
+            assertEquals(source, app.book!!.snapshot())
+        }
+    }
+
     @Test fun toolbarFollowsInsetsAndReversesWithoutMovingCommandsOrReplacingTheEditor() {
         assertEquals(.5f, keyboardFraction(0, 600, 300, 1f))
         assertEquals(.5f, keyboardFraction(600, 0, 300, 0f))

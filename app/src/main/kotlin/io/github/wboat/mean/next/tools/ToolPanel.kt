@@ -58,8 +58,6 @@ internal class PanelState {
     fun grid(tab: Shelf) = grids.getOrPut(tab) { LazyGridState() }
 }
 
-@Composable internal fun rememberPanelState() = remember { PanelState() }
-
 internal fun Studio.enabled(key: ToolKey) = !blocked && when (key.command) {
     Command.UNDO -> canUndo
     Command.REDO -> canRedo
@@ -78,11 +76,11 @@ internal class ToolButtons(
     else -> label
 }
 
-@Composable internal fun ToolKey.Face(tint: Color, ime: Boolean = false) {
+@Composable internal fun ToolKey.Face(tint: Color, ime: Boolean = false, compact: Boolean = false) {
     val icon = if (command == Command.KEYBOARD && ime) Mark.HIDE_KEYBOARD else mark
     when {
         symbol -> Text(if (label.isBlank()) stringResource(if (label == "\n") R.string.tool_return else R.string.tool_space_key) else label,
-            color = tint, fontSize = if (label.isBlank()) 14.sp else 20.sp, maxLines = 1)
+            color = tint, fontSize = when { label.isBlank() -> 14.sp; compact -> 16.sp; else -> 20.sp }, maxLines = 1)
         template -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             Glyph(Mark.TEMPLATE, MaterialTheme.colorScheme.primary, Modifier.size(16.dp))
             Text(label, color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
@@ -139,7 +137,7 @@ internal class ToolButtons(
             onLongClick = { pin(item) }, onClick = { use(item) })
         .then(if (joystick && active) Modifier.cursorDrag(host, extend) else Modifier)
         .padding(horizontal = 3.dp, vertical = 3.dp), contentAlignment = Alignment.Center) {
-        item.Face(tint, ime)
+        item.Face(tint, ime, compact)
         if (number >= 0) Text(stringResource(R.string.tool_digit, (number + 1) % 10), Modifier.align(Alignment.TopEnd),
             fontSize = 11.sp, lineHeight = 13.sp, color = colors.primary, fontWeight = FontWeight.Bold)
     }
